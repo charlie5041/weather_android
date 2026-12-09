@@ -100,12 +100,10 @@
 
 ## CI/CD
 
-`.github/workflows/android.yml` 在 `main` 有 push、開 PR 或更新 PR、以及手動執行時（只改 `.md`／`docs/` 時不跑）：
+`.github/workflows/android.yml` 在 `main` 有 push、開 PR 或更新 PR、以及手動執行時（只改 `.md`、`docs/`、`tools/` 時不跑）：
 
 1. 執行單元測試與畫面截圖測試，截圖上傳為 Actions artifact（保留 7 天），方便檢查排版
 2. 只有 `main` 與手動執行時才建置已簽章的 release APK，並發佈到 **Firebase App Distribution**，測試者用 App Tester 安裝更新
-
-CI 可以改在自己的 Mac 上跑（self-hosted runner），設定方式見 [docs/self-hosted-mac-runner.md](docs/self-hosted-mac-runner.md)。
 
 > 這是公開 repo，APK 內含 Firebase 設定與環境部 API 金鑰，因此**不發佈到 GitHub Release**，只透過 App Tester 給指定的測試者。
 
