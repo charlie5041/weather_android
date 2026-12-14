@@ -7,6 +7,11 @@ on:
     paths-ignore: ["**.md", "LICENSE"]
   pull_request:
     paths-ignore: ["**.md", "LICENSE"]
+  # 每週兩次在 main 上建置一次，讓 Gradle 依賴快取保持新鮮。
+  # GitHub 會刪掉 7 天沒用到的快取；main 久沒合併時，下一次建置就得從 Maven Central 全部重抓，容易被限流（429）。
+  # 排程只建置不發版（Firebase 那步只在 push main 與手動執行時跑）。
+  schedule:
+    - cron: "0 19 * * 0,3" # 台灣時間週一、週四 03:00
   workflow_dispatch:
     inputs:
       release:
@@ -18,7 +23,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-${{ github.ref }}
+  # 排程用自己的群組，免得暖快取的建置把正在發版的 main 建置取消掉
+  group: android-${{ github.ref }}${{ github.event_name == 'schedule' && '-schedule' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -70,12 +76,25 @@ jobs:
           TDX_CLIENT_ID: ${{ secrets.TDX_CLIENT_ID }}
           TDX_CLIENT_SECRET: ${{ secrets.TDX_CLIENT_SECRET }}
         run: |
+          set -o pipefail
           chmod +x gradlew
+          # 依賴下載被限流（429）或連線中斷時，等一下再整個重跑；測試失敗等其他錯誤不重試
+          gradle_retry() {
+            for attempt in 1 2 3; do
+              ./gradlew "$@" --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log" && return 0
+              if [ "$attempt" -lt 3 ] && grep -qE "status code 429|Too Many Requests|Could not (GET|HEAD|download) |Connection reset|Read timed out|Connect timed out" "$RUNNER_TEMP/gradle.log"; then
+                echo "::warning::下載依賴失敗（第 ${attempt} 次），可能被 Maven Central 限流，$((attempt * 60)) 秒後重試"
+                sleep $((attempt * 60))
+              else
+                return 1
+              fi
+            done
+          }
           if [ "$BUILD_APK" != true ]; then
-            ./gradlew testDebugUnitTest --stacktrace
+            gradle_retry testDebugUnitTest
             exit 0
           fi
-          ./gradlew testDebugUnitTest assembleRelease --stacktrace
+          gradle_retry testDebugUnitTest assembleRelease
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/MyWeather-1.0.${VERSION_CODE}.apk"
 
