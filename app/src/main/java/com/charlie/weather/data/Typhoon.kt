@@ -46,10 +46,25 @@ data class Typhoon(
         }
 
     val displayName: String get() = if (nameZh.isNotBlank()) nameZh else nameEn
+
+    /**
+     * 最新定位點已經太舊：颱風多半已消散或減弱，只是資料沒再更新。
+     * 中央氣象署停止發布後，W-C0034-005 會停在最後一筆，不會清空，所以要自己依時間判斷。
+     * [now] 為台灣時間（定位點時間也是台灣時間）。
+     */
+    fun isStale(now: LocalDateTime): Boolean = current.time.plusHours(STALE_AFTER_HOURS) < now
+
+    companion object {
+        /** 有颱風時每 3～6 小時就會有新定位點；超過這個時數沒更新就視為已停止發布。 */
+        const val STALE_AFTER_HOURS = 24L
+    }
 }
 
 /** 解析中央氣象署熱帶氣旋路徑（W-C0034-005）。 */
 object TyphoonParser {
+
+    /** 只留下仍在發布中的颱風（拿掉最新定位點超過 [Typhoon.STALE_AFTER_HOURS] 小時的）。 */
+    fun parseActive(json: String, now: LocalDateTime): List<Typhoon> = parse(json).filterNot { it.isStale(now) }
 
     fun parse(json: String): List<Typhoon> {
         val root = JSONObject(json).optJSONObject("cwaopendata") ?: return emptyList()

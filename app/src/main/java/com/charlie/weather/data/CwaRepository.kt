@@ -151,10 +151,10 @@ class CwaRepository(cacheDir: File) {
         }
     }
 
-    /** 中央氣象署發布中的颱風（無颱風時為空）。 */
+    /** 中央氣象署發布中的颱風（無颱風時為空；資料停在好幾天前的颱風不算）。 */
     suspend fun typhoons(allowNetwork: Boolean): List<Typhoon> =
         file("Warning/W-C0034-005.json", TYPHOON_TTL, allowNetwork)
-            ?.let { runCatching { TyphoonParser.parse(it) }.getOrNull() }
+            ?.let { json -> runCatching { TyphoonParser.parseActive(json, LocalDateTime.now(TAIWAN)) }.getOrNull() }
             .orEmpty()
 
     /** 未來 1 小時雷達定量降雨預報（約 2.7MB，每 10 分鐘更新；解析結果依檔案時間快取在記憶體） */
