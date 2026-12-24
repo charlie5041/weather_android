@@ -43,17 +43,19 @@ data class LiveRide(
     /** 最近一筆 GPS 定位的時間（epoch 毫秒）與精度 */
     val gpsAt: Long? = null,
     val gpsAccuracyM: Float? = null,
+    /** 多久沒有 GPS 算斷訊（依定位間隔） */
+    val gpsStaleMs: Long = GpsSignal.STALE_MS,
     /** 是否顯示 GPS 訊號（暫停時不顯示） */
     val showGps: Boolean = false,
 ) {
     /** 現在的 GPS 訊號：畫面每秒重算，斷訊時不用等服務下次更新 */
     fun gps(now: Long): GpsSignal? =
-        if (!showGps) null else GpsSignal.of(gpsAccuracyM, gpsAt?.let { now - it })
+        if (!showGps) null else GpsSignal.of(gpsAccuracyM, gpsAt?.let { now - it }, gpsStaleMs)
 
-    /** 現在的時速：超過 [GpsSignal.STALE_MS] 沒有 GPS 就不顯示斷訊前的舊時速 */
+    /** 現在的時速：超過 [gpsStaleMs] 沒有 GPS 就不顯示斷訊前的舊時速 */
     fun speedKmh(now: Long): Int? {
         val at = gpsAt ?: return null
-        return speedKmh?.takeIf { GpsSignal.isFresh(now - at) }
+        return speedKmh?.takeIf { GpsSignal.isFresh(now - at, gpsStaleMs) }
     }
 
     /** 記錄的時間（扣掉暫停） */
@@ -78,11 +80,14 @@ enum class GpsSignal(val label: String) {
         /** 超過這麼久沒有 GPS 定位就當作沒訊號 */
         const val STALE_MS = 15_000L
 
-        /** 最近一筆 GPS 是 [ageMs] 前：還算有訊號嗎 */
-        fun isFresh(ageMs: Long): Boolean = ageMs in 0..STALE_MS
+        /** 定位間隔是 [intervalMs] 時，多久沒有 GPS 才算斷訊：至少 [STALE_MS]，間隔長時放寬到兩個間隔多一點 */
+        fun staleMs(intervalMs: Long): Long = maxOf(STALE_MS, intervalMs * 2 + 5_000L)
 
-        fun of(accuracyM: Float?, ageMs: Long?): GpsSignal {
-            if (ageMs == null || !isFresh(ageMs)) return SEARCHING
+        /** 最近一筆 GPS 是 [ageMs] 前：還算有訊號嗎 */
+        fun isFresh(ageMs: Long, staleMs: Long = STALE_MS): Boolean = ageMs in 0..staleMs
+
+        fun of(accuracyM: Float?, ageMs: Long?, staleMs: Long = STALE_MS): GpsSignal {
+            if (ageMs == null || !isFresh(ageMs, staleMs)) return SEARCHING
             val accuracy = accuracyM ?: return WEAK
             return when {
                 accuracy > Track.MAX_ACCURACY_M -> WEAK

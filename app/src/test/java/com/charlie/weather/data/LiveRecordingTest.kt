@@ -50,6 +50,10 @@ class LiveRecordingTest {
         assertNull(LiveRide(null, "行車提醒中", "", speedKmh = 14).speedKmh(t0))
         // 暫停時不顯示 GPS 訊號
         assertNull(live.copy(showGps = false).gps(t0))
+        // 定位間隔 20 秒時不會在兩次定位之間誤判斷訊
+        val slow = live.copy(gpsStaleMs = GpsSignal.staleMs(20_000))
+        assertEquals(14, slow.speedKmh(t0 + 20_000))
+        assertEquals(GpsSignal.STALE_MS, GpsSignal.staleMs(2_000))
     }
 
     @Test
