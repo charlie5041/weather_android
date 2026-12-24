@@ -36,6 +36,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.Role
@@ -71,7 +72,6 @@ import androidx.compose.ui.graphics.Color
 import com.charlie.weather.ui.theme.AppTheme
 import com.charlie.weather.ui.theme.AuroraBackground
 import com.charlie.weather.ui.theme.Palette
-import com.charlie.weather.ui.theme.glass
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -397,14 +397,11 @@ fun WeatherApp(
                         scope.launch { pagerState.scrollToPage(index) }
                     },
                     onRemove = vm::removeCity,
+                    onRestore = vm::restoreCity,
                     onMove = vm::moveCity,
-                    onOpenSettings = { showSettings = true },
+                    selectedIndex = pagerState.currentPage,
                     onAddPlace = {
                         editingPlace = null
-                        showPlaceEditor = true
-                    },
-                    onEditPlace = { city ->
-                        editingPlace = city
                         showPlaceEditor = true
                     },
                     onClose = {
@@ -750,7 +747,10 @@ private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier = 
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
-            .glass(RoundedCornerShape(24.dp), strong = true)
+            // 分頁列幾乎不透明：底下捲過去的預報文字不會透出來和分頁名稱疊在一起
+            .clip(RoundedCornerShape(24.dp))
+            .background(Palette.TabBar, RoundedCornerShape(24.dp))
+            .border(1.dp, Palette.GlassBorder, RoundedCornerShape(24.dp))
             .height(64.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

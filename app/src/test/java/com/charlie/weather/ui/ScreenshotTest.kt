@@ -59,7 +59,7 @@ class ScreenshotTest {
     @Test
     @Config(qualifiers = "w400dp-h2900dp-xhdpi")
     fun weatherPageFull() = capture("01_weather_page_full") {
-        CityWeatherPage(location, CityWeatherUi(weather = sampleWeather(code = 2, typhoon = true)), onRefresh = {})
+        CityWeatherPage(location, CityWeatherUi(weather = sampleWeather(code = 2, typhoon = true)), onRefresh = {}, page = 0, pageCount = 6, firstIsLocation = true)
     }
 
     @Test
@@ -373,6 +373,7 @@ class ScreenshotTest {
     fun cityList() = capture("03_city_list") {
         CityListScreen(
             cities = listOf(location, City("addr_1", "內湖區", "臺北市內湖區瑞光路100號", 25.08, 121.57, label = "住家", address = "臺北市內湖區瑞光路100號"), taipei, City("geo_2", "東京", "日本", 35.68, 139.69)),
+            selectedIndex = 0,
             weather = mapOf(
                 location.id to CityWeatherUi(sampleWeather(code = 2)),
                 "addr_1" to CityWeatherUi(sampleWeather(code = 3)),
@@ -387,7 +388,6 @@ class ScreenshotTest {
             onSelect = {},
             onRemove = {},
             onMove = { _, _ -> },
-            onOpenSettings = {},
             onClose = {},
         )
     }
@@ -418,7 +418,6 @@ class ScreenshotTest {
             onSelect = {},
             onRemove = {},
             onMove = { _, _ -> },
-            onOpenSettings = {},
             onClose = {},
         )
     }
