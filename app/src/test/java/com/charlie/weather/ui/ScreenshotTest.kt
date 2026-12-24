@@ -439,6 +439,12 @@ class ScreenshotTest {
         SettingsScreen(primaryCityName = "大安區", onDataSourceChanged = {}, onClose = {})
     }
 
+    @Test
+    @Config(qualifiers = "w400dp-h1900dp-xhdpi")
+    fun settingsOuting() = capture("06_settings_outing") {
+        SettingsScreen(primaryCityName = "大安區", onDataSourceChanged = {}, onClose = {}, scope = SettingsScope.OUTING)
+    }
+
     private fun sampleWeather(code: Int, isDay: Boolean = true, alerts: Boolean = false, typhoon: Boolean = false): Weather {
         val offset = ZoneOffset.ofHours(8)
         val today = LocalDate.now(offset)

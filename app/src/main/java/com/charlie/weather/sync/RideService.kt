@@ -620,7 +620,7 @@ class RideService : Service() {
             if (!drive) return
             val text = buildString {
                 when {
-                    !settings.speedCameras -> append(if (recording) "測速照相提醒已關閉，只記錄足跡" else "測速照相提醒已關閉（設定 → 騎乘與直接出發）")
+                    !settings.speedCameras -> append(if (recording) "測速照相提醒已關閉，只記錄足跡" else "測速照相提醒已關閉（出門設定 → 騎乘與直接出發）")
                     location == null -> append("正在取得位置…")
                     else -> append("前方 ${(CameraAlerts.ALERT_KM * 1000).toInt()} 公尺內有測速照相時提醒")
                 }
