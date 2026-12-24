@@ -453,6 +453,18 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
         publishCities()
     }
 
+    /** 復原剛刪掉的城市：放回原本在 cities 的位置。 */
+    fun restoreCity(city: City, index: Int) {
+        if (city.isCurrentLocation || savedCities.any { it.id == city.id }) return
+        val offset = if (locationCity != null) 1 else 0
+        val at = (index - offset).coerceIn(0, savedCities.size)
+        savedCities = savedCities.toMutableList().apply { add(at, city) }
+        store.saveCities(savedCities)
+        publishCities()
+        updateState(city.id) { it }
+        fetch(city, force = false)
+    }
+
     /** 依 cities 的索引移動城市；目前位置固定在第一個，不能移動。 */
     fun moveCity(from: Int, to: Int) {
         val offset = if (locationCity != null) 1 else 0

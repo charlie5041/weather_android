@@ -390,6 +390,7 @@ fun WeatherApp(
                         scope.launch { pagerState.scrollToPage(index) }
                     },
                     onRemove = vm::removeCity,
+                    onRestore = vm::restoreCity,
                     onMove = vm::moveCity,
                     selectedIndex = pagerState.currentPage,
                     onAddPlace = {

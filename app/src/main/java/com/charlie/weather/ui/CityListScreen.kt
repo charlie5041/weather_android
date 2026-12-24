@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -46,10 +48,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +76,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.charlie.weather.data.City
 import com.charlie.weather.data.Weather
+import kotlinx.coroutines.delay
 
 @Composable
 fun CityListScreen(
@@ -89,7 +94,22 @@ fun CityListScreen(
     onAddPlace: () -> Unit = {},
     /** 天氣頁目前顯示的是第幾個地點，清單上標出來 */
     selectedIndex: Int = -1,
+    /** 刪除後按「復原」：把城市放回原本的位置 */
+    onRestore: (City, Int) -> Unit = { _, _ -> },
 ) {
+    // 剛刪掉的地點與它原本的位置；5 秒內可以復原
+    var removed by remember { mutableStateOf<Pair<City, Int>?>(null) }
+    LaunchedEffect(removed) {
+        if (removed != null) {
+            delay(5_000)
+            removed = null
+        }
+    }
+    val remove: (City) -> Unit = { city ->
+        removed = city to cities.indexOfFirst { it.id == city.id }
+        onRemove(city)
+    }
+    Box(Modifier.fillMaxSize()) {
     Column(
         Modifier
             .fillMaxSize()
@@ -139,7 +159,44 @@ fun CityListScreen(
             SearchResults(results, searching, onAdd)
         } else {
             Spacer(Modifier.height(4.dp))
-            ReorderableCityList(cities, weather, selectedIndex, onSelect, onRemove, onMove, onAddPlace)
+            ReorderableCityList(cities, weather, selectedIndex, onSelect, remove, onMove, onAddPlace)
+        }
+    }
+    removed?.let { (city, index) ->
+        UndoBar(
+            text = "已刪除「${city.label ?: city.name}」",
+            onUndo = {
+                removed = null
+                onRestore(city, index)
+            },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
+    }
+    }
+}
+
+@Composable
+private fun UndoBar(text: String, onUndo: () -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Palette.Ink)
+            .padding(start = 16.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text,
+            color = Color.White,
+            fontSize = 15.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(vertical = 14.dp),
+        )
+        TextButton(onClick = onUndo, modifier = Modifier.heightIn(min = 48.dp)) {
+            Text("復原", color = Color(0xFF7DD3FC), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
