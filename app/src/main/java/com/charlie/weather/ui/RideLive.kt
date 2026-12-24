@@ -71,7 +71,7 @@ internal fun clockLabel(ms: Long): String {
     }
 }
 
-/** 每秒更新的現在時間（記錄中的時間走秒用） */
+/** 每秒更新的現在時間（記錄中的時間走秒、時速與 GPS 訊號過時判斷用） */
 @Composable
 private fun rememberNow(ticking: Boolean, clock: () -> Long): Long {
     val now by produceState(clock(), ticking) {
@@ -157,7 +157,8 @@ fun RideScreen(
     onNavigate: (() -> Unit)? = null,
     clock: () -> Long = System::currentTimeMillis,
 ) {
-    val now = rememberNow(live.startedAt != null && !live.paused, clock)
+    // 時速與 GPS 訊號要隨時判斷是否過時，所以沒在記錄足跡時也每秒更新
+    val now = rememberNow(!live.paused, clock)
     val view = LocalView.current
     DisposableEffect(keepScreenOn) {
         view.keepScreenOn = keepScreenOn
@@ -176,7 +177,7 @@ fun RideScreen(
                 Text(liveLabel(live), color = if (live.paused) LivePaused else LiveGreen, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 live.routeName?.let { Text(it, color = LiveSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
-            live.gps?.let { GpsChip(it) }
+            live.gps(now)?.let { GpsChip(it) }
             IconButton(onClick = onClose) {
                 Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "收起", tint = Color.White)
             }
@@ -188,7 +189,7 @@ fun RideScreen(
             Text(live.title, color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Black, lineHeight = 40.sp)
             Text(live.detail, color = LiveSecondary, fontSize = 16.sp, lineHeight = 22.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Metric("時速", live.speedKmh?.toString() ?: "–", "公里", Modifier.weight(1f))
+                Metric("目前時速", live.speedKmh(now)?.toString() ?: "–", "公里/時", Modifier.weight(1f))
                 live.recordedKm?.let { Metric("距離", "%.1f".format(Locale.US, it), "公里", Modifier.weight(1f)) }
             }
             if (live.startedAt != null) {
