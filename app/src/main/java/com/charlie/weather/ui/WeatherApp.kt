@@ -198,9 +198,11 @@ fun WeatherApp(
             showBatteryPrompt = true
         }
     }
+    // 沒有定位權限時跳對話框說明原因，可以直接允許或去系統設定（不只閃一下 Toast）
+    var locationAsk by remember { mutableStateOf<String?>(null) }
     fun startRide(data: RouteData) {
         if (!vm.hasLocationPermission()) {
-            Toast.makeText(context, "需要定位權限才能在路上提醒前方天氣", Toast.LENGTH_LONG).show()
+            locationAsk = "開始騎乘後要持續定位，才能在路上提醒前方天氣與測速照相、記錄足跡。"
         } else {
             RideService.start(context, data)
             Toast.makeText(context, "已開始：前方 20 分鐘內會下雨時通知", Toast.LENGTH_SHORT).show()
@@ -215,15 +217,19 @@ fun WeatherApp(
                 // 電池最佳化的提醒留在 App 裡，回來時看得到
                 promptBackgroundOnce(askActivity = false)
             } else {
-                Toast.makeText(context, "沒有定位權限，一路晴無法在導航時提醒天氣與測速", Toast.LENGTH_LONG).show()
+                // 先問權限，不直接切去導航，否則對話框要回來才看得到
+                locationAsk = "導航時一路晴在背景提醒前方天氣與測速照相、記錄足跡，需要定位權限。允許後再按一次導航。"
+                return
             }
         }
         openNavigation(context, data)
     }
     // 記錄還太短時結束要先確認（結束後不會存）
     var confirmShortStop by remember { mutableStateOf(false) }
+    // 一般結束也先確認：戴手套按「暫停」很容易按到旁邊的「結束」
+    var confirmStop by remember { mutableStateOf(false) }
     fun stopLive() {
-        if (live?.tooShort(System.currentTimeMillis()) == true) confirmShortStop = true else RideService.stop(context)
+        if (live?.tooShort(System.currentTimeMillis()) == true) confirmShortStop = true else confirmStop = true
     }
     val pagerState = rememberPagerState { cities.size }
     val scope = rememberCoroutineScope()
@@ -322,7 +328,7 @@ fun WeatherApp(
                                 // 兩項都關掉時按鈕沒有作用，帶去設定打開
                                 !settings.speedCameras && !settings.recordJourneys -> showSettings = true
                                 !vm.hasLocationPermission() ->
-                                    Toast.makeText(context, "需要定位權限才能直接出發", Toast.LENGTH_LONG).show()
+                                    locationAsk = "直接出發要持續定位，才能提醒前方的測速照相、記錄足跡。"
                                 // 只記錄足跡：和原本足跡分頁的「開始記錄」一樣，停下 1 小時才結束
                                 !settings.speedCameras -> {
                                     RideService.startRecord(context)
@@ -487,7 +493,7 @@ fun WeatherApp(
                             rideActive = riding,
                             onStartRide = ::startRide,
                             onNavigate = ::navigate,
-                            onStopRide = { RideService.stop(context) },
+                            onStopRide = ::stopLive,
                             onReportCamera = if (vm.canReportCameras) {
                                 { RideService.report(context) }
                             } else {
@@ -586,6 +592,49 @@ fun WeatherApp(
                         }) { Text("刪除並結束", color = Palette.Danger) }
                     },
                     dismissButton = { TextButton(onClick = { confirmShortStop = false }) { Text("繼續記錄", color = Accent) } },
+                )
+            }
+            if (confirmStop) {
+                AlertDialog(
+                    onDismissRequest = { confirmStop = false },
+                    title = { Text("結束這一趟？") },
+                    text = {
+                        Text(
+                            if (live?.recordedKm != null) "結束後這趟會存到足跡。" else "結束後不再提醒前方天氣與測速照相。",
+                            color = Palette.Ink2,
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            confirmStop = false
+                            RideService.stop(context)
+                        }) { Text("結束", color = Palette.Danger) }
+                    },
+                    dismissButton = { TextButton(onClick = { confirmStop = false }) { Text("繼續", color = Accent) } },
+                )
+            }
+            locationAsk?.let { reason ->
+                AlertDialog(
+                    onDismissRequest = { locationAsk = null },
+                    title = { Text("需要定位權限") },
+                    text = { Text("$reason\n\n如果之前選了「不允許」，請到系統設定 → 權限 → 位置開啟。", color = Palette.Ink2) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            locationAsk = null
+                            permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                        }) { Text("允許定位", color = Accent) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            locationAsk = null
+                            context.startActivity(
+                                android.content.Intent(
+                                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    android.net.Uri.fromParts("package", context.packageName, null),
+                                ),
+                            )
+                        }) { Text("去系統設定", color = Palette.Ink2) }
+                    },
                 )
             }
             if (showBatteryPrompt) {

@@ -87,7 +87,7 @@ class WeatherCarScreen(carContext: CarContext) : Screen(carContext) {
         val favorites = repo.store.loadFavoriteRoutes().take(MAX_ROUTES)
         val routes = ItemList.Builder()
         if (favorites.isEmpty()) {
-            routes.addItem(Row.Builder().setTitle("還沒有常用路線").addText("在手機的沿路天氣按「☆ 常用」加入").build())
+            routes.addItem(Row.Builder().setTitle("還沒有常用路線").addText("在手機的沿路天氣按右上角「常用」加入").build())
         } else {
             favorites.forEach { route ->
                 routes.addItem(

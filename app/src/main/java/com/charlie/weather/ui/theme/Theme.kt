@@ -87,6 +87,15 @@ object Palette {
     val MapPlaceholder = Color(0xFFDCEBF7)
     /** 對話框背後的遮罩 */
     val Scrim = Ink.copy(alpha = 0.32f)
+
+    /** 騎乘中畫面維持深色（晚上騎車不刺眼），用這組深色色票 */
+    val RideBackground = Color.Black
+    val RidePanel = Color(0xFF1C1C1E)
+    val RideInk = Color.White
+    val RideInk2 = Color(0xFFA0A0A8)
+    val RideLive = Color(0xFF30D158)
+    val RidePaused = Color(0xFFFFD60A)
+    val RideCamera = Color(0xFFFF9F0A)
 }
 
 /** 圓角 */

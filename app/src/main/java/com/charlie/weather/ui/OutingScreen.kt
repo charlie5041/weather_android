@@ -276,9 +276,9 @@ private fun FavoritesCard(
         if (routes.isEmpty() && newCommute == null) {
             Text(
                 if (hasUpcoming) {
-                    "查詢路線後按 ☆ 可以再存其他常用路線。"
+                    "查詢路線後按右上角「常用」可以再存其他常用路線。"
                 } else {
-                    "查詢路線後按 ☆ 存成常用路線並設定出發時間，這裡就會顯示下一趟路上的天氣，出發前也會通知。"
+                    "查詢路線後按右上角「常用」並設定出發時間，這裡就會顯示下一趟路上的天氣，出發前也會通知。"
                 },
                 fontSize = 14.sp,
                 color = Palette.Ink,

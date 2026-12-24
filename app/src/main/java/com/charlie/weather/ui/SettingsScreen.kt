@@ -1,5 +1,7 @@
 package com.charlie.weather.ui
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.charlie.weather.ui.theme.Palette
 import com.charlie.weather.ui.theme.aurora
 
@@ -195,6 +197,7 @@ fun SettingsScreen(
             rideRain = p.toggles.rideRain
             rideEnd = p.toggles.rideEnd
         }
+        var notifDetail by rememberSaveable { mutableStateOf(preset == null) }
         Section {
             ChoiceRow<NotificationPreset?>("通知量", NotificationPreset.entries, preset, { it?.label.orEmpty() }) { it?.let(::applyPreset) }
             Text(
@@ -204,45 +207,59 @@ fun SettingsScreen(
                 modifier = Modifier.padding(bottom = 6.dp),
             )
             HorizontalDivider(color = Palette.Divider)
-            ToggleRow("天氣特報", "中央氣象署對所在縣市發布豪雨、強風、颱風等特報時通知", warnings) {
-                warnings = it
-                settings.warningAlerts = it
+            // 個別開關預設收起來，設定頁不用捲三個螢幕；選了「自訂」組合時直接展開
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(role = Role.Button, onClickLabel = if (notifDetail) "收起" else "展開") { notifDetail = !notifDetail },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("個別調整", color = Palette.Ink, fontSize = 17.sp, modifier = Modifier.weight(1f))
+                Text(if (notifDetail) "收起" else "7 項", color = Palette.Ink2, fontSize = 15.sp)
             }
-            HorizontalDivider(color = Palette.Divider)
-            ToggleRow("常用路線出發前", "設了出發時間的常用路線，出發前 1.5 小時內通知沿路天氣；各路線也可以個別關掉", routeReminders) {
-                routeReminders = it
-                settings.routeReminders = it
-            }
-            HorizontalDivider(color = Palette.Divider)
-            ToggleRow("降雨提醒", "未來 2 小時內降雨機率達 60% 時提醒（3 小時內不重複）；常用路線 2 小時內要出發時交給出發提醒", rain) {
-                rain = it
-                settings.rainAlerts = it
-            }
-            HorizontalDivider(color = Palette.Divider)
-            ToggleRow("自訂地點提醒", "住家、公司等自訂地點也會收到降雨提醒與天氣特報", placeAlerts) {
-                placeAlerts = it
-                settings.placeAlerts = it
-            }
-            HorizontalDivider(color = Palette.Divider)
-            ToggleRow("每日早晨天氣", "每天早上推送今日溫度、降雨機率與特報摘要", morning) {
-                morning = it
-                settings.morningSummary = it
-            }
-            if (morning) {
-                HourChips(listOf(6, 7, 8, 9), morningHour) {
-                    morningHour = it
-                    settings.morningHour = it
+            if (notifDetail) {
+                HorizontalDivider(color = Palette.Divider)
+                ToggleRow("天氣特報", "中央氣象署對所在縣市發布豪雨、強風、颱風等特報時通知", warnings) {
+                    warnings = it
+                    settings.warningAlerts = it
                 }
-            }
-            HorizontalDivider(color = Palette.Divider)
-            ToggleRow("騎乘中前方降雨", "騎乘中前方 20 分鐘內會遇到雨時通知並用語音提醒；進行中橫條一直都會顯示", rideRain) {
-                rideRain = it
-                settings.rideRainAlerts = it
-            }
-            HorizontalDivider(color = Palette.Divider)
-            ToggleRow("騎乘結束", "「足跡已儲存」「行車提醒已結束」的通知；App 開著時仍會顯示足跡已儲存", rideEnd) {
-                rideEnd = it
-                settings.rideEndNotices = it
+                HorizontalDivider(color = Palette.Divider)
+                ToggleRow("常用路線出發前", "設了出發時間的常用路線，出發前 1.5 小時內通知沿路天氣；各路線也可以個別關掉", routeReminders) {
+                    routeReminders = it
+                    settings.routeReminders = it
+                }
+                HorizontalDivider(color = Palette.Divider)
+                ToggleRow("降雨提醒", "未來 2 小時內降雨機率達 60% 時提醒（3 小時內不重複）；常用路線 2 小時內要出發時交給出發提醒", rain) {
+                    rain = it
+                    settings.rainAlerts = it
+                }
+                HorizontalDivider(color = Palette.Divider)
+                ToggleRow("自訂地點提醒", "住家、公司等自訂地點也會收到降雨提醒與天氣特報", placeAlerts) {
+                    placeAlerts = it
+                    settings.placeAlerts = it
+                }
+                HorizontalDivider(color = Palette.Divider)
+                ToggleRow("每日早晨天氣", "每天早上推送今日溫度、降雨機率與特報摘要", morning) {
+                    morning = it
+                    settings.morningSummary = it
+                }
+                if (morning) {
+                    HourChips(listOf(6, 7, 8, 9), morningHour) {
+                        morningHour = it
+                        settings.morningHour = it
+                    }
+                }
+                HorizontalDivider(color = Palette.Divider)
+                ToggleRow("騎乘中前方降雨", "騎乘中前方 20 分鐘內會遇到雨時通知並用語音提醒；進行中橫條一直都會顯示", rideRain) {
+                    rideRain = it
+                    settings.rideRainAlerts = it
+                }
+                HorizontalDivider(color = Palette.Divider)
+                ToggleRow("騎乘結束", "「足跡已儲存」「行車提醒已結束」的通知；App 開著時仍會顯示足跡已儲存", rideEnd) {
+                    rideEnd = it
+                    settings.rideEndNotices = it
+                }
             }
         }
         Text(
