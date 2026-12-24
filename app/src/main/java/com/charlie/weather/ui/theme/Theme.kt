@@ -79,6 +79,8 @@ object Palette {
     val Glass = Color.White.copy(alpha = 0.62f)
     val GlassStrong = Color.White.copy(alpha = 0.85f)
     val GlassBorder = Color.White.copy(alpha = 0.8f)
+    /** 底部分頁列：比玻璃卡片不透明，底下的內容不會透出來 */
+    val TabBar = Color(0xFFF8FAFC).copy(alpha = 0.97f)
     /** 玻璃卡片裡的分隔線、軌道 */
     val Divider = Ink.copy(alpha = 0.08f)
     val Track = Ink.copy(alpha = 0.08f)

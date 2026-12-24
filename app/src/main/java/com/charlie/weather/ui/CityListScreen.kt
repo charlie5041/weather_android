@@ -2,8 +2,10 @@ package com.charlie.weather.ui
 
 import com.charlie.weather.ui.theme.Palette
 import com.charlie.weather.ui.theme.aurora
+import com.charlie.weather.ui.theme.glass
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -31,10 +33,13 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -85,10 +90,11 @@ fun CityListScreen(
     onSelect: (Int) -> Unit,
     onRemove: (City) -> Unit,
     onMove: (from: Int, to: Int) -> Unit,
-    onOpenSettings: () -> Unit,
     onClose: () -> Unit,
     onAddPlace: () -> Unit = {},
     onEditPlace: (City) -> Unit = {},
+    /** 天氣頁目前顯示的是第幾個地點，清單上標出來 */
+    selectedIndex: Int = -1,
 ) {
     var editing by rememberSaveable { mutableStateOf(false) }
     Column(
@@ -99,30 +105,28 @@ fun CityListScreen(
             .imePadding()
             .padding(horizontal = 16.dp),
     ) {
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("天氣", fontSize = 34.sp, fontWeight = FontWeight.Bold, color = Palette.Ink, modifier = Modifier.weight(1f))
-            if (query.isBlank()) {
+        // 標題列：左邊返回、中間標題、右邊編輯。設定只放在天氣頁右上角，這裡不重複。
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClose) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Palette.Ink)
+            }
+            Text("地點", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Palette.Ink, modifier = Modifier.weight(1f))
+            if (query.isBlank() && (editing || cities.size > 1)) {
                 TextButton(onClick = { editing = !editing }) {
                     Text(
                         if (editing) "完成" else "編輯",
-                        color = Palette.Ink,
+                        color = Palette.Primary,
                         fontSize = 17.sp,
-                        fontWeight = if (editing) FontWeight.SemiBold else FontWeight.Normal,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
-            }
-            IconButton(onClick = onOpenSettings) {
-                Icon(Icons.Filled.Settings, contentDescription = "設定", tint = Palette.Ink)
-            }
-            IconButton(onClick = onClose) {
-                Icon(Icons.Filled.Close, contentDescription = "關閉", tint = Palette.Ink)
             }
         }
         if (!editing) TextField(
             value = query,
             onValueChange = onQueryChange,
             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            placeholder = { Text("搜尋城市") },
+            placeholder = { Text("搜尋城市或鄉鎮") },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             trailingIcon = {
                 if (query.isNotEmpty()) {
@@ -151,21 +155,8 @@ fun CityListScreen(
         if (query.isNotBlank() && !editing) {
             SearchResults(results, searching, onAdd)
         } else {
-            if (editing) {
-                Spacer(Modifier.height(8.dp))
-            } else {
-                Text(
-                    "＋ 新增住家、公司等地點",
-                    color = Palette.Primary,
-                    fontSize = 16.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(onClick = onAddPlace)
-                        .padding(vertical = 10.dp, horizontal = 4.dp),
-                )
-            }
-            ReorderableCityList(cities, weather, editing, onSelect, onRemove, onMove, onEditPlace)
+            Spacer(Modifier.height(4.dp))
+            ReorderableCityList(cities, weather, editing, selectedIndex, onSelect, onRemove, onMove, onEditPlace, onAddPlace)
         }
     }
 }
@@ -181,10 +172,12 @@ private fun ReorderableCityList(
     cities: List<City>,
     weather: Map<String, CityWeatherUi>,
     editing: Boolean,
+    selectedIndex: Int,
     onSelect: (Int) -> Unit,
     onRemove: (City) -> Unit,
     onMove: (from: Int, to: Int) -> Unit,
     onEditPlace: (City) -> Unit,
+    onAddPlace: () -> Unit,
 ) {
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
@@ -215,7 +208,7 @@ private fun ReorderableCityList(
 
     LazyColumn(
         state = listState,
-        verticalArrangement = Arrangement.spacedBy(if (editing) 8.dp else 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(top = 4.dp),
     ) {
         itemsIndexed(cities, key = { _, c -> c.id }) { index, city ->
@@ -236,24 +229,23 @@ private fun ReorderableCityList(
                 when {
                     editing -> Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.animateContentSize()) {
                         if (city.isCurrentLocation) {
-                            Spacer(Modifier.width(40.dp))
+                            Spacer(Modifier.width(48.dp))
                         } else {
                             IconButton(
                                 onClick = { confirmingDeleteId = if (confirmingDeleteId == city.id) null else city.id },
-                                modifier = Modifier.size(40.dp),
+                                modifier = Modifier.size(48.dp),
                             ) {
                                 Box(
-                                    Modifier.size(22.dp).clip(CircleShape).background(Palette.Danger),
+                                    Modifier.size(24.dp).clip(CircleShape).background(Palette.Danger),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Box(Modifier.width(10.dp).height(2.dp).background(Color.White))
+                                    Box(Modifier.width(11.dp).height(2.dp).background(Color.White))
                                 }
                             }
                         }
                         CityRow(
                             city = city,
                             weather = cityWeather,
-                            compact = true,
                             // 編輯模式點自訂地點（住家、公司…）可以修改名稱與地址
                             onClick = {
                                 confirmingDeleteId = null
@@ -271,7 +263,7 @@ private fun ReorderableCityList(
                                         confirmingDeleteId = null
                                         onRemove(city)
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 22.dp),
+                                    .padding(horizontal = 14.dp, vertical = 20.dp),
                             ) {
                                 Text("刪除", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                             }
@@ -304,17 +296,36 @@ private fun ReorderableCityList(
                             )
                         }
                     }
-                    city.isCurrentLocation -> CityRow(city, cityWeather, onClick = { onSelect(index) })
+                    city.isCurrentLocation -> CityRow(city, cityWeather, onClick = { onSelect(index) }, selected = index == selectedIndex)
                     else -> SwipeToDeleteRow(onDelete = { onRemove(city) }) {
-                        CityRow(city, cityWeather, onClick = { onSelect(index) })
+                        CityRow(city, cityWeather, onClick = { onSelect(index) }, selected = index == selectedIndex)
                     }
                 }
+            }
+        }
+        if (!editing) item(key = "addPlace") {
+            // 搜尋框加的是城市、鄉鎮；這裡加的是有名字的地址（住家、公司），之後出門可以直接選
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .glass(RoundedCornerShape(16.dp))
+                    .clickable(onClick = onAddPlace)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.Home, contentDescription = null, tint = Palette.Primary)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("新增住家、公司等地址", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Palette.Ink)
+                    Text("取個名字，出門查路線時可以直接選", fontSize = 13.sp, color = Palette.Ink2)
+                }
+                Icon(Icons.Filled.Add, contentDescription = null, tint = Palette.Primary)
             }
         }
         item(key = "hint") {
             Column {
                 Text(
-                    if (editing) "按住右側 ≡ 拖曳可調整順序；點自訂地點可修改名稱與地址" else "向左滑可刪除；點右上角「編輯」可調整順序",
+                    if (editing) "按住右側 ≡ 拖曳調整順序；點住家、公司等地址可以改名稱與地址" else "向左滑可刪除",
                     fontSize = 12.sp,
                     color = Palette.Ink2,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
@@ -359,7 +370,7 @@ private fun SwipeToDeleteRow(onDelete: () -> Unit, content: @Composable () -> Un
             Box(
                 Modifier
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(Palette.Danger)
                     .padding(horizontal = 24.dp),
                 contentAlignment = Alignment.CenterEnd,
@@ -405,64 +416,79 @@ private fun SearchResults(results: List<City>, searching: Boolean, onAdd: (City)
     }
 }
 
+/**
+ * 一列一個地點，約 76dp 高，一個畫面可以看到七、八個：
+ * 左邊名稱，下面一行是行政區或當地時間加天氣；右邊目前溫度，下面最高／最低。
+ * 當地時間只有和手機時區不同時才顯示（臺灣的城市都一樣，不用重複）。
+ */
 @Composable
 private fun CityRow(
     city: City,
     weather: Weather?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    compact: Boolean = false,
+    selected: Boolean = false,
 ) {
     val onSky = onSkyColor(weather?.current?.isDay ?: true)
     val colors = weather?.let { backgroundColors(it.current.weatherCode, it.current.isDay) } ?: backgroundColors(1, true)
     val title = city.label ?: if (city.isCurrentLocation) "我的位置" else city.name
-    val subtitle = if (city.isCurrentLocation || city.label != null) city.name else weather?.let { timeLabel(it.localNow()) } ?: city.subtitle
+    val place = when {
+        city.isCurrentLocation || city.label != null -> city.name
+        weather != null && weather.utcOffsetSeconds != java.time.ZonedDateTime.now().offset.totalSeconds -> timeLabel(weather.localNow())
+        else -> null
+    }
+    val second = listOfNotNull(place, weather?.current?.conditionText()).joinToString("・").ifBlank { city.subtitle }
+    val shape = RoundedCornerShape(16.dp)
     Row(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(if (compact) 14.dp else 18.dp))
+            .clip(shape)
             .background(Brush.verticalGradient(colors))
+            .then(if (selected) Modifier.border(2.dp, Palette.Primary, shape) else Modifier)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = if (compact) 10.dp else 16.dp),
-        verticalAlignment = if (compact) Alignment.CenterVertically else Alignment.Top,
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (city.isCurrentLocation) {
+                    Icon(Icons.Filled.LocationOn, contentDescription = null, tint = onSky, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(
+                    title,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = onSky,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
-                title,
-                fontSize = if (compact) 18.sp else 22.sp,
-                fontWeight = FontWeight.Bold,
-                color = onSky,
+                second,
+                fontSize = 14.sp,
+                color = onSky.copy(alpha = 0.85f),
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(subtitle, fontSize = if (compact) 13.sp else 14.sp, color = onSky, fontWeight = FontWeight.Medium, maxLines = 1)
-            if (!compact) {
-                Spacer(Modifier.height(18.dp))
-                Text(
-                    weather?.current?.conditionText() ?: "",
-                    fontSize = 14.sp,
-                    color = onSky,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
         }
+        Spacer(Modifier.width(12.dp))
         Column(horizontalAlignment = Alignment.End) {
             Text(
                 weather?.current?.temperature?.deg() ?: "--",
-                fontSize = if (compact) 30.sp else 48.sp,
+                fontSize = 30.sp,
                 fontWeight = FontWeight.Light,
                 color = onSky,
-                lineHeight = if (compact) 34.sp else 52.sp,
+                lineHeight = 34.sp,
             )
-            if (!compact) {
-                weather?.today?.let {
-                    Text(
-                        "最高 ${it.temperatureMax.deg()} 最低 ${it.temperatureMin.deg()}",
-                        fontSize = 14.sp,
-                        color = onSky,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
+            weather?.today?.let {
+                Text(
+                    "${it.temperatureMax.deg()} / ${it.temperatureMin.deg()}",
+                    fontSize = 13.sp,
+                    color = onSky.copy(alpha = 0.85f),
+                    fontWeight = FontWeight.Medium,
+                )
             }
         }
     }
