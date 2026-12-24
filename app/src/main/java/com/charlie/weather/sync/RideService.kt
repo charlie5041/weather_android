@@ -343,7 +343,8 @@ class RideService : Service() {
                     return
                 }
                 lastLocation = location
-                speedKmh(location)?.let { speed -> _live.update { it?.copy(speedKmh = speed) } }
+                val speed = speedKmh().takeUnless { paused }
+                _live.update { it?.copy(speedKmh = speed, gpsAt = lastGpsAt.takeIf { at -> at > 0 }, gpsAccuracyM = lastGpsAccuracy) }
                 record(location)
                 trackMovement(location)
                 checkCameras(location)
@@ -522,15 +523,17 @@ class RideService : Service() {
 
     /**
      * 目前時速：取「定位回報的速度」與「最近幾秒移動距離換算的速度」較低者，
-     * 避免回報速度異常時誤提醒「請減速」。
+     * 避免回報速度異常時誤提醒「請減速」。只用最近一筆 GPS，超過 [GpsSignal.STALE_MS] 沒有 GPS 就是 null。
      */
-    private fun speedKmh(location: Location): Int? {
+    private fun speedKmh(): Int? {
         val first = recentFixes.firstOrNull()
-        val last = recentFixes.lastOrNull()
-        val seconds = if (first != null && last != null) (last.time - first.time) / 1000.0 else 0.0
+        val last = recentFixes.lastOrNull() ?: return null
+        // GPS 斷訊（只剩網路定位或完全沒定位）時不顯示斷訊前的舊時速
+        if (!GpsSignal.isFresh(System.currentTimeMillis() - lastGpsAt)) return null
+        val seconds = if (first != null) (last.time - first.time) / 1000.0 else 0.0
         return CameraAlerts.speedKmh(
-            reportedKmh = if (location.hasSpeed()) location.speed * 3.6 else null,
-            meters = if (first != null && last != null) first.distanceTo(last).toDouble() else null,
+            reportedKmh = if (last.hasSpeed()) last.speed * 3.6 else null,
+            meters = if (first != null) first.distanceTo(last).toDouble() else null,
             seconds = seconds,
         )
     }
@@ -538,7 +541,7 @@ class RideService : Service() {
     /** 前方有測速照相時提醒；騎乘中偏離路線時不提醒（可能在別條路上） */
     private fun checkCameras(location: Location) {
         val position = LatLon(location.latitude, location.longitude)
-        val speed = speedKmh(location)
+        val speed = speedKmh()
         val data = route
         val progress = data?.let { RideTracker.progress(it.path, position) }
         val found: CameraAhead? = if (data != null && progress != null && progress.offRouteKm <= CAMERA_OFF_ROUTE_KM) {
@@ -663,7 +666,7 @@ class RideService : Service() {
             routeName = route?.let { "${it.from.displayName} → ${it.to.displayName}" },
             title = title,
             detail = text,
-            speedKmh = if (paused) null else lastLocation?.let(::speedKmh),
+            speedKmh = if (paused) null else speedKmh(),
             camera = camera?.first,
             cameraDetail = camera?.second,
             recordedKm = recordedKm.takeIf { recording },
@@ -673,7 +676,9 @@ class RideService : Service() {
             pausedMs = pausedMs,
             pausedAt = pausedAt.takeIf { paused },
             climbM = climb.climbM.takeIf { recording && climb.hasAltitude },
-            gps = if (paused) null else GpsSignal.of(lastGpsAccuracy, lastGpsAt.takeIf { it > 0 }?.let { now - it }),
+            gpsAt = lastGpsAt.takeIf { it > 0 },
+            gpsAccuracyM = lastGpsAccuracy,
+            showGps = !paused,
         )
     }
 
@@ -729,7 +734,7 @@ class RideService : Service() {
         val result = if (location == null) {
             null
         } else {
-            val speed = speedKmh(location) ?: 0
+            val speed = speedKmh() ?: 0
             val heading = location.bearing.toDouble().takeIf { location.hasBearing() && speed >= MIN_BEARING_KMH }
             repository.cameraReports.report(LatLon(location.latitude, location.longitude), heading)
         }

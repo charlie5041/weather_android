@@ -208,12 +208,16 @@ class ScreenshotTest {
     @Test
     @Config(qualifiers = "w400dp-h880dp-xhdpi")
     fun rideScreen() = capture("20_ride_screen") {
+        val t0 = 1_760_000_000_000L
         RideScreen(
             live = com.charlie.weather.data.LiveRide(
                 routeName = "中和區 → 內湖區",
                 title = "約 12 分鐘後可能下雨",
                 detail = "大安區一帶 · 降雨機率 70%。還有 6.4 公里，約 08:49 抵達",
                 speedKmh = 42,
+                gpsAt = t0 - 2_000L,
+                gpsAccuracyM = 6f,
+                showGps = true,
                 camera = "📷 前方 400 公尺測速照相・速限 50",
                 cameraDetail = "新北市中和區中正路",
                 recordedKm = 7.2,
@@ -222,6 +226,7 @@ class ScreenshotTest {
             onStop = {},
             onClose = {},
             onNavigate = {},
+            clock = { t0 },
         )
     }
 
@@ -249,7 +254,9 @@ class ScreenshotTest {
                 startedAt = t0,
                 pausedMs = 10 * 60_000L,
                 climbM = 236.0,
-                gps = com.charlie.weather.data.GpsSignal.GOOD,
+                gpsAt = t0 + 58 * 60_000L + 10_000L,
+                gpsAccuracyM = 6f,
+                showGps = true,
             ),
             onReportCamera = null,
             onStop = {},

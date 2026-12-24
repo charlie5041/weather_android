@@ -2,6 +2,7 @@ package com.charlie.weather.data
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -35,6 +36,20 @@ class LiveRecordingTest {
         assertEquals(GpsSignal.FAIR, GpsSignal.of(20f, 1_000))
         assertEquals(GpsSignal.WEAK, GpsSignal.of(60f, 1_000))
         assertEquals(GpsSignal.WEAK, GpsSignal.of(null, 1_000))
+    }
+
+    @Test
+    fun speedHiddenWhenGpsLost() {
+        val live = LiveRide(null, "行車提醒中", "", speedKmh = 14, gpsAt = t0, gpsAccuracyM = 5f, showGps = true)
+        assertEquals(14, live.speedKmh(t0 + 3_000))
+        assertEquals(GpsSignal.GOOD, live.gps(t0 + 3_000))
+        // 斷訊超過 15 秒：不再顯示斷訊前的時速，GPS 顯示搜尋中
+        assertNull(live.speedKmh(t0 + 20_000))
+        assertEquals(GpsSignal.SEARCHING, live.gps(t0 + 20_000))
+        // 從來沒有 GPS
+        assertNull(LiveRide(null, "行車提醒中", "", speedKmh = 14).speedKmh(t0))
+        // 暫停時不顯示 GPS 訊號
+        assertNull(live.copy(showGps = false).gps(t0))
     }
 
     @Test

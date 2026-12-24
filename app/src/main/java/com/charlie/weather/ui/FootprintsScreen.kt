@@ -481,7 +481,7 @@ fun FootprintDetailScreen(
         ) {
             Stat("距離", "%.1f 公里".format(Locale.US, journey.distanceKm), Modifier.weight(1f))
             Stat("時間", durationLabel(journey.durationMinutes), Modifier.weight(1f))
-            Stat("平均時速", "%.0f 公里".format(Locale.US, journey.averageKmh), Modifier.weight(1f))
+            Stat("平均時速", "%.0f 公里/時".format(Locale.US, journey.averageKmh), Modifier.weight(1f))
             journey.climbM?.let { Stat("爬升", "%.0f 公尺".format(Locale.US, it), Modifier.weight(1f)) }
         }
         Column(
