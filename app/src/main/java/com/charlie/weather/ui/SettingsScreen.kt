@@ -263,7 +263,7 @@ fun SettingsScreen(
                 settings.voiceAlerts = it
             }
             HorizontalDivider(color = Palette.Divider)
-            ToggleRow("騎乘時也記錄足跡", "騎乘和行車提醒時自動記錄，結束後存到足跡。只存在這支手機；記錄時定位較頻繁，比較耗電", recordJourneys) {
+            ToggleRow("騎乘時也記錄足跡", "查路線後開始騎乘時自動記錄，結束後存到足跡（「直接出發」一律記錄）。只存在這支手機；記錄時定位較頻繁，比較耗電", recordJourneys) {
                 recordJourneys = it
                 settings.recordJourneys = it
             }
@@ -356,7 +356,7 @@ fun SettingsScreen(
             ToggleRow(
                 "移動時自動繼續",
                 when {
-                    !autoResume -> "停下來太久會自動結束（記錄足跡 1 小時、直接出發 20 分鐘），暫停後要手動按繼續"
+                    !autoResume -> "停下來超過 20 分鐘會自動結束，暫停後要手動按繼續"
                     !activityAllowed -> "需要允許「體能活動」權限才能偵測開始移動；目前仍照舊停太久自動結束"
                     else -> "停下來超過 5 分鐘自動暫停，暫停不限時間；開始走路、騎車或坐車時自動繼續"
                 },

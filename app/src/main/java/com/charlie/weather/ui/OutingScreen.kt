@@ -6,6 +6,7 @@ import com.charlie.weather.ui.theme.aurora
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -94,58 +96,71 @@ fun OutingScreen(
     onNavigate: ((RouteData) -> Unit)? = null,
     /** 直接出發：不設目的地的行車提醒 */
     onStartDrive: () -> Unit = {},
-    recordJourneys: Boolean = true,
     speedCameras: Boolean = true,
     today: LocalDate = LocalDate.now(),
 ) {
-    LazyColumn(
-        Modifier.fillMaxSize().aurora().statusBarsPadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 160.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("出門", fontSize = 34.sp, fontWeight = FontWeight.Bold, color = Palette.Ink, modifier = Modifier.weight(1f))
-                IconButton(onClick = onOpenSettings) {
-                    Icon(Icons.Filled.Settings, contentDescription = "設定", tint = Palette.Ink)
+    Box(Modifier.fillMaxSize().aurora()) {
+        LazyColumn(
+            Modifier.fillMaxSize().statusBarsPadding(),
+            // 下方留給浮在上面的「直接出發」按鈕與分頁列，最後一張卡片才捲得上來
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = if (rideActive) 160.dp else 240.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("出門", fontSize = 34.sp, fontWeight = FontWeight.Bold, color = Palette.Ink, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onOpenSettings) {
+                        Icon(Icons.Filled.Settings, contentDescription = "設定", tint = Palette.Ink)
+                    }
                 }
             }
-        }
-        item {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 50.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(PanelColor)
-                    .clickable(role = Role.Button, onClick = onNewRoute)
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Filled.Search, contentDescription = null, tint = OutingSecondary, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(10.dp))
-                Text("要去哪裡？查沿路天氣", color = OutingSecondary, fontSize = 16.sp)
+            item {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(PanelColor)
+                        .clickable(role = Role.Button, onClick = onNewRoute)
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.Search, contentDescription = null, tint = OutingSecondary, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("要去哪裡？查沿路天氣", color = OutingSecondary, fontSize = 16.sp)
+                }
+            }
+            upcoming?.let { trip ->
+                item { NextTripCard(trip, today, rideActive, onOpen = { onOpen(trip.route, trip.departure) }, onStartRide = onStartRide, onNavigate = onNavigate) }
+            }
+            val newCommute = commutePlaces?.takeUnless { (home, work) -> Commute.hasRoutes(favorites, home, work) }
+            item {
+                FavoritesCard(
+                    favorites.filter { it.id != upcoming?.route?.id },
+                    upcoming != null,
+                    onOpen,
+                    newCommute = newCommute,
+                    onCreateCommute = onCreateCommute,
+                )
             }
         }
-        // 要出門時先決定要不要設目的地：查路線（上面）或直接出發
+        // 要出門時先決定要不要設目的地：查路線（上面）或直接出發（下方中間，單手好按）。
+        // 騎乘中改由分頁列上方的進行中橫條顯示，按鈕收起來，兩者不會同時出現。
         if (!rideActive) {
-            item { DriveCard(onStartDrive, recordJourneys, speedCameras) }
-        }
-        upcoming?.let { trip ->
-            item { NextTripCard(trip, today, rideActive, onOpen = { onOpen(trip.route, trip.departure) }, onStartRide = onStartRide, onNavigate = onNavigate) }
-        }
-        val newCommute = commutePlaces?.takeUnless { (home, work) -> Commute.hasRoutes(favorites, home, work) }
-        item {
-            FavoritesCard(
-                favorites.filter { it.id != upcoming?.route?.id },
-                upcoming != null,
-                onOpen,
-                newCommute = newCommute,
-                onCreateCommute = onCreateCommute,
+            DriveButton(
+                onStartDrive,
+                speedCameras,
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, bottom = DRIVE_BUTTON_BOTTOM),
             )
         }
     }
 }
+
+/** 分頁列（64dp 高、底下 8dp）上方再空 16dp，避免要按分頁時誤按到出發 */
+private val DRIVE_BUTTON_BOTTOM = 88.dp
 
 @Composable
 internal fun OutingPanel(content: @Composable ColumnScope.() -> Unit) {
@@ -294,41 +309,25 @@ private fun FavoritesCard(
 
 /** 直接出發（不設目的地的行車提醒）：依行進方向提醒前方的測速照相並記錄足跡。 */
 @Composable
-internal fun DriveCard(onStart: () -> Unit, recordJourneys: Boolean, speedCameras: Boolean = true) {
-    OutingPanel {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("直接出發", fontSize = 16.sp, color = Palette.Ink, fontWeight = FontWeight.Medium)
-                Text(
-                    when {
-                        !speedCameras && recordJourneys -> "測速照相提醒已關閉（設定 → 騎乘時），只記錄足跡"
-                        !speedCameras -> "測速照相提醒已關閉，可在設定 → 騎乘時開啟"
-                        recordJourneys -> "不設目的地，提醒前方的測速照相並記錄足跡"
-                        else -> "不設目的地，提醒前方的測速照相"
-                    },
-                    fontSize = 13.sp,
-                    color = OutingSecondary,
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Text(
-                "開始",
-                color = Palette.Ink,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(OutingCamera)
-                    .clickable(role = Role.Button, onClick = onStart)
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-            )
-        }
+internal fun DriveButton(onStart: () -> Unit, speedCameras: Boolean = true, modifier: Modifier = Modifier) {
+    Column(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(OutingCamera)
+            .clickable(role = Role.Button, onClickLabel = "直接出發", onClick = onStart)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text("直接出發", color = Palette.Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Text(
-            "停下來太久會自動暫停（開始移動時繼續）或結束，見設定 → 足跡；通知欄的快速設定也可以加入「測速提醒」方塊。",
-            fontSize = 12.sp,
-            color = OutingSecondary,
-            lineHeight = 16.sp,
-            modifier = Modifier.padding(top = 8.dp),
+            if (speedCameras) "不設目的地・記錄足跡並提醒測速照相" else "不設目的地・記錄足跡（測速提醒已關閉）",
+            color = Palette.Ink,
+            fontSize = 13.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
         )
     }
 }

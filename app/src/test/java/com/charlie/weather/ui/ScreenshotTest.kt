@@ -199,7 +199,6 @@ class ScreenshotTest {
             journeys = sampleJourneys,
             onOpen = {},
             onOpenSettings = {},
-            onStartRecording = {},
             today = LocalDate.of(2026, 10, 22),
             zone = ZoneOffset.ofHours(8),
         )
@@ -280,7 +279,7 @@ class ScreenshotTest {
     @Test
     @Config(qualifiers = "w400dp-h500dp-xhdpi")
     fun footprintsEmpty() = capture("16_footprints_empty") {
-        FootprintsScreen(journeys = emptyList(), onOpen = {}, onOpenSettings = {}, onStartRecording = {}, today = LocalDate.of(2026, 10, 22))
+        FootprintsScreen(journeys = emptyList(), onOpen = {}, onOpenSettings = {}, today = LocalDate.of(2026, 10, 22))
     }
 
     @Test

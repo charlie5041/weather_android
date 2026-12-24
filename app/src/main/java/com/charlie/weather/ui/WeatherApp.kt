@@ -220,15 +220,6 @@ fun WeatherApp(
         }
         openNavigation(context, data)
     }
-    fun startRecording() {
-        if (!vm.hasLocationPermission()) {
-            Toast.makeText(context, "需要定位權限才能記錄足跡", Toast.LENGTH_LONG).show()
-        } else {
-            RideService.startRecord(context)
-            showRide = true
-            promptBackgroundOnce()
-        }
-    }
     // 記錄還太短時結束要先確認（結束後不會存）
     var confirmShortStop by remember { mutableStateOf(false) }
     fun stopLive() {
@@ -333,14 +324,12 @@ fun WeatherApp(
                                 promptBackgroundOnce()
                             }
                         },
-                        recordJourneys = remember(settingsVersion) { AppSettings(context).recordJourneys },
                         speedCameras = remember(settingsVersion) { AppSettings(context).speedCameras },
                     )
                     Tab.FOOTPRINTS -> FootprintsScreen(
                         journeys = journeys,
                         onOpen = { openJourneyId = it.id },
                         onOpenSettings = openSettings,
-                        onStartRecording = if (live == null) ::startRecording else null,
                         photoFiles = photoFiles,
                         onImportGpx = { uri ->
                             scope.launch {

@@ -218,7 +218,8 @@ class RideService : Service() {
         lastCamera = null
         lastStatusAt = 0L
         if (settings.voiceAlerts) initSpeech()
-        if (!recording && (settings.recordJourneys || recordOnly)) startRecording()
+        // 直接出發一律記錄（足跡分頁不再另外有「開始記錄」）；有目的地的騎乘照設定
+        if (!recording && (settings.recordJourneys || recordOnly || drive)) startRecording()
         // 切換模式時重新開始定位（間隔可能不同）與背景工作
         stopLocationUpdates()
         startLocationUpdates()
@@ -1019,7 +1020,7 @@ class RideService : Service() {
             ContextCompat.startForegroundService(context, Intent(context, RideService::class.java))
         }
 
-        /** 沒有目的地的行車提醒：只提醒測速照相 */
+        /** 直接出發：沒有目的地，提醒測速照相並記錄足跡 */
         fun startDrive(context: Context) {
             route = null
             drive = true
