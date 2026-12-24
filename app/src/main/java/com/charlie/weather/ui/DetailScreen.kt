@@ -1,5 +1,7 @@
 package com.charlie.weather.ui
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.layout.widthIn
 import com.charlie.weather.ui.theme.Palette
 import com.charlie.weather.ui.theme.aurora
 
@@ -233,7 +235,7 @@ fun DetailScreen(
             items(dates) { d ->
                 val active = d == date
                 Column(
-                    Modifier.clip(RoundedCornerShape(12.dp)).clickable { date = d }.padding(horizontal = 6.dp, vertical = 4.dp),
+                    Modifier.widthIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Tab) { date = d }.padding(horizontal = 6.dp, vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(if (d == today) "今天" else weekdayLabel(d.dayOfWeek), fontSize = 12.sp, color = Palette.Ink2)

@@ -25,6 +25,9 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -46,13 +49,13 @@ import com.charlie.weather.data.LiveRide
 import com.charlie.weather.ui.theme.Palette
 import java.util.Locale
 
-private val LiveGreen = Color(0xFF30D158)
-private val LiveCamera = Color(0xFFFF9F0A)
-private val LiveSecondary = Color(0xFFA0A0A8)
+private val LiveGreen = Palette.RideLive
+private val LiveCamera = Palette.RideCamera
+private val LiveSecondary = Palette.RideInk2
 /** 騎乘中畫面維持深色（晚上騎車不刺眼），用自己的深色面板，不用淺色主題的 PanelColor */
-private val RidePanel = Color(0xFF1C1C1E)
+private val RidePanel = Palette.RidePanel
 
-private val LivePaused = Color(0xFFFFD60A)
+private val LivePaused = Palette.RidePaused
 
 private fun liveLabel(live: LiveRide) = when {
     live.paused -> "已暫停"
@@ -167,7 +170,7 @@ fun RideScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(Palette.RideBackground)
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 16.dp),
@@ -219,7 +222,7 @@ fun RideScreen(
                 val toggle = if (live.paused) onResume else onPause
                 if (live.startedAt != null && toggle != null) {
                     BigButton(
-                        if (live.paused) "▶ 繼續" else "Ⅱ 暫停",
+                        if (live.paused) "繼續" else "暫停",
                         if (live.paused) LiveGreen else RidePanel,
                         if (live.paused) Color.Black else Color.White,
                         toggle,
@@ -237,8 +240,16 @@ private fun Metric(label: String, value: String, unit: String, modifier: Modifie
     Column(modifier.clip(RoundedCornerShape(16.dp)).background(RidePanel).padding(horizontal = 14.dp, vertical = 10.dp)) {
         Text(label, color = LiveSecondary, fontSize = 13.sp)
         Row(verticalAlignment = Alignment.Bottom) {
-            Text(value, color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.SemiBold)
-            if (unit.isNotEmpty()) Text(" $unit", color = LiveSecondary, fontSize = 14.sp, modifier = Modifier.padding(bottom = 6.dp))
+            // 停紅燈時一眼看得到：數字 40sp，太長時自動縮小，不會換行
+            BasicText(
+                value,
+                style = TextStyle(color = Palette.RideInk, fontWeight = FontWeight.SemiBold),
+                maxLines = 1,
+                softWrap = false,
+                autoSize = TextAutoSize.StepBased(minFontSize = 24.sp, maxFontSize = 40.sp),
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (unit.isNotEmpty()) Text(" $unit", color = LiveSecondary, fontSize = 14.sp, maxLines = 1, modifier = Modifier.padding(bottom = 8.dp))
         }
     }
 }

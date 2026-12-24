@@ -52,7 +52,13 @@ fun onSkyColor(isDay: Boolean): Color = if (isDay) com.charlie.weather.ui.theme.
 
 @Composable
 fun WeatherBackground(code: Int, isDay: Boolean, modifier: Modifier = Modifier) {
+    // 系統開了「移除動畫」時只畫漸層：雲、雨、閃電都是一直重播的動畫，會讓對動態敏感的人不舒服
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val animationsOff = remember(context) {
+        android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    }
     Box(modifier.fillMaxSize().background(Brush.verticalGradient(backgroundColors(code, isDay)))) {
+        if (animationsOff) return@Box
         val rain = WeatherCodes.isRain(code)
         val snow = WeatherCodes.isSnow(code)
         val thunder = WeatherCodes.isThunder(code)

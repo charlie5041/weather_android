@@ -1,5 +1,10 @@
 package com.charlie.weather.ui
 
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.selection.toggleable
 import com.charlie.weather.ui.theme.Palette
 import com.charlie.weather.ui.theme.aurora
 
@@ -275,7 +280,16 @@ fun RouteScreen(
                 Box(Modifier.width(96.dp), contentAlignment = Alignment.CenterEnd) {
                     if (from != null && to != null) {
                         TextButton(onClick = { editFavorite = true }) {
-                            Text(if (favorite != null) "★ 常用" else "☆ 常用", color = Accent, fontSize = 16.sp)
+                            // 用向量星號，不用 ☆★ 文字符號（各家字型長得不一樣，讀螢幕也會念出符號名）
+                            Icon(
+                                // 還沒存：＋；已存：實心星
+                                if (favorite != null) Icons.Filled.Star else Icons.Filled.Add,
+                                contentDescription = null,
+                                tint = Accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("常用", color = Accent, fontSize = 16.sp)
                         }
                     }
                 }
@@ -761,21 +775,30 @@ private fun FavoriteDialog(
                         Text("出發時間", color = Palette.Ink, fontSize = 16.sp, modifier = Modifier.weight(1f))
                         Text("%02d:%02d ›".format(hour, minute), color = Accent, fontSize = 16.sp)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    // 每一天的點擊範圍是整格、至少 48dp 高（圓圈只是外觀），戴手套也按得到
+                    Row(Modifier.fillMaxWidth()) {
                         DayOfWeek.values().forEach { day ->
                             val on = day in days
-                            Text(
-                                weekdayLabel(day).takeLast(1),
-                                color = if (on) Palette.OnPrimary else Palette.Ink,
-                                fontSize = 14.sp,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(if (on) Palette.Primary else Palette.Well)
-                                    .clickable(role = Role.Checkbox) { days = if (on) days - day else days + day }
-                                    .padding(top = 6.dp),
-                            )
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .toggleable(value = on, role = Role.Checkbox) { days = if (on) days - day else days + day },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    weekdayLabel(day).takeLast(1),
+                                    color = if (on) Palette.OnPrimary else Palette.Ink,
+                                    fontSize = 15.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(if (on) Palette.Primary else Palette.Well)
+                                        .wrapContentHeight(),
+                                )
+                            }
                         }
                     }
                     Text("出發前 1.5 小時內會通知沿路天氣", color = Palette.Ink2, fontSize = 13.sp)
@@ -1111,9 +1134,9 @@ internal fun RideButtons(control: RideControl, mode: TravelMode, modifier: Modif
         val riding = mode == TravelMode.SCOOTER || mode == TravelMode.BIKE
         Text(
             when {
-                control.active -> "■ 結束沿路提醒"
-                riding -> "▶ 開始騎乘：前方下雨時通知"
-                else -> "▶ 開始出發：前方下雨時通知"
+                control.active -> "結束沿路提醒"
+                riding -> "開始騎乘：前方下雨時通知"
+                else -> "開始出發：前方下雨時通知"
             },
             color = if (control.active) Palette.Ink else Palette.OnAccent,
             fontSize = 16.sp,
