@@ -96,6 +96,7 @@ fun OutingScreen(
     onNavigate: ((RouteData) -> Unit)? = null,
     /** 直接出發：不設目的地的行車提醒 */
     onStartDrive: () -> Unit = {},
+    recordJourneys: Boolean = true,
     speedCameras: Boolean = true,
     today: LocalDate = LocalDate.now(),
 ) {
@@ -149,6 +150,7 @@ fun OutingScreen(
         if (!rideActive) {
             DriveButton(
                 onStartDrive,
+                recordJourneys,
                 speedCameras,
                 Modifier
                     .align(Alignment.BottomCenter)
@@ -309,7 +311,7 @@ private fun FavoritesCard(
 
 /** 直接出發（不設目的地的行車提醒）：依行進方向提醒前方的測速照相並記錄足跡。 */
 @Composable
-internal fun DriveButton(onStart: () -> Unit, speedCameras: Boolean = true, modifier: Modifier = Modifier) {
+internal fun DriveButton(onStart: () -> Unit, recordJourneys: Boolean, speedCameras: Boolean, modifier: Modifier = Modifier) {
     Column(
         modifier
             .fillMaxWidth()
@@ -323,7 +325,12 @@ internal fun DriveButton(onStart: () -> Unit, speedCameras: Boolean = true, modi
     ) {
         Text("直接出發", color = Palette.Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Text(
-            if (speedCameras) "不設目的地・記錄足跡並提醒測速照相" else "不設目的地・記錄足跡（測速提醒已關閉）",
+            when {
+                speedCameras && recordJourneys -> "不設目的地・提醒測速照相並記錄足跡"
+                speedCameras -> "不設目的地・只提醒測速照相"
+                recordJourneys -> "不設目的地・只記錄足跡"
+                else -> "測速提醒與記錄足跡都關了，點這裡到設定打開"
+            },
             color = Palette.Ink,
             fontSize = 13.sp,
             textAlign = TextAlign.Center,

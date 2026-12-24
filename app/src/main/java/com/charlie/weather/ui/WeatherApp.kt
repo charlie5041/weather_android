@@ -317,13 +317,25 @@ fun WeatherApp(
                         onOpenSettings = openSettings,
                         onNavigate = ::navigate,
                         onStartDrive = {
-                            if (!vm.hasLocationPermission()) {
-                                Toast.makeText(context, "需要定位權限才能提醒前方的測速照相", Toast.LENGTH_LONG).show()
-                            } else {
-                                RideService.startDrive(context)
-                                promptBackgroundOnce()
+                            val settings = AppSettings(context)
+                            when {
+                                // 兩項都關掉時按鈕沒有作用，帶去設定打開
+                                !settings.speedCameras && !settings.recordJourneys -> showSettings = true
+                                !vm.hasLocationPermission() ->
+                                    Toast.makeText(context, "需要定位權限才能直接出發", Toast.LENGTH_LONG).show()
+                                // 只記錄足跡：和原本足跡分頁的「開始記錄」一樣，停下 1 小時才結束
+                                !settings.speedCameras -> {
+                                    RideService.startRecord(context)
+                                    showRide = true
+                                    promptBackgroundOnce()
+                                }
+                                else -> {
+                                    RideService.startDrive(context)
+                                    promptBackgroundOnce()
+                                }
                             }
                         },
+                        recordJourneys = remember(settingsVersion) { AppSettings(context).recordJourneys },
                         speedCameras = remember(settingsVersion) { AppSettings(context).speedCameras },
                     )
                     Tab.FOOTPRINTS -> FootprintsScreen(

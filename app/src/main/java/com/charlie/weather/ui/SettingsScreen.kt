@@ -251,21 +251,21 @@ fun SettingsScreen(
             fontSize = 13.sp,
         )
 
-        SectionTitle("騎乘時")
+        SectionTitle("騎乘與直接出發")
         Section {
-            ToggleRow("測速照相提醒", "沿路天氣列出沿路的測速照相；騎乘中與行車提醒接近前 500 公尺提醒（機車與汽車）", speedCameras) {
+            ToggleRow("測速照相提醒", "騎乘中與直接出發時，接近前 500 公尺提醒（機車與汽車）；沿路天氣也列出沿路的測速照相", speedCameras) {
                 speedCameras = it
                 settings.speedCameras = it
+            }
+            HorizontalDivider(color = Palette.Divider)
+            ToggleRow("記錄足跡", "騎乘中與直接出發時記錄路線，結束後存到足跡。只存在這支手機；記錄時定位較頻繁，比較耗電", recordJourneys) {
+                recordJourneys = it
+                settings.recordJourneys = it
             }
             HorizontalDivider(color = Palette.Divider)
             ToggleRow("語音播報", "騎乘中與行車提醒時，用語音念出測速照相與前方降雨", voiceAlerts) {
                 voiceAlerts = it
                 settings.voiceAlerts = it
-            }
-            HorizontalDivider(color = Palette.Divider)
-            ToggleRow("騎乘時也記錄足跡", "查路線後開始騎乘時自動記錄，結束後存到足跡（「直接出發」一律記錄）。只存在這支手機；記錄時定位較頻繁，比較耗電", recordJourneys) {
-                recordJourneys = it
-                settings.recordJourneys = it
             }
             HorizontalDivider(color = Palette.Divider)
             ToggleRow("騎乘中畫面保持螢幕開啟", "點進行中橫條打開的騎乘中畫面開著時，螢幕不會自動關閉；較耗電", keepScreenOn) {
@@ -356,7 +356,7 @@ fun SettingsScreen(
             ToggleRow(
                 "移動時自動繼續",
                 when {
-                    !autoResume -> "停下來超過 20 分鐘會自動結束，暫停後要手動按繼續"
+                    !autoResume -> "停下來太久會自動結束（只記錄足跡 1 小時、提醒測速 20 分鐘），暫停後要手動按繼續"
                     !activityAllowed -> "需要允許「體能活動」權限才能偵測開始移動；目前仍照舊停太久自動結束"
                     else -> "停下來超過 5 分鐘自動暫停，暫停不限時間；開始走路、騎車或坐車時自動繼續"
                 },

@@ -218,8 +218,7 @@ class RideService : Service() {
         lastCamera = null
         lastStatusAt = 0L
         if (settings.voiceAlerts) initSpeech()
-        // 直接出發一律記錄（足跡分頁不再另外有「開始記錄」）；有目的地的騎乘照設定
-        if (!recording && (settings.recordJourneys || recordOnly || drive)) startRecording()
+        if (!recording && (settings.recordJourneys || recordOnly)) startRecording()
         // 切換模式時重新開始定位（間隔可能不同）與背景工作
         stopLocationUpdates()
         startLocationUpdates()
@@ -601,7 +600,7 @@ class RideService : Service() {
             if (!drive) return
             val text = buildString {
                 when {
-                    !settings.speedCameras -> append(if (recording) "測速照相提醒已關閉，只記錄足跡" else "測速照相提醒已關閉（設定 → 騎乘時）")
+                    !settings.speedCameras -> append(if (recording) "測速照相提醒已關閉，只記錄足跡" else "測速照相提醒已關閉（設定 → 騎乘與直接出發）")
                     location == null -> append("正在取得位置…")
                     else -> append("前方 ${(CameraAlerts.ALERT_KM * 1000).toInt()} 公尺內有測速照相時提醒")
                 }
@@ -1020,7 +1019,7 @@ class RideService : Service() {
             ContextCompat.startForegroundService(context, Intent(context, RideService::class.java))
         }
 
-        /** 直接出發：沒有目的地，提醒測速照相並記錄足跡 */
+        /** 直接出發（開著測速照相提醒時）：沒有目的地，提醒測速照相；照設定記錄足跡 */
         fun startDrive(context: Context) {
             route = null
             drive = true
@@ -1028,7 +1027,7 @@ class RideService : Service() {
             ContextCompat.startForegroundService(context, Intent(context, RideService::class.java))
         }
 
-        /** 只記錄足跡：不設目的地、不提醒測速照相；已經在騎乘或行車提醒時不切換 */
+        /** 直接出發（測速照相提醒關掉時）：只記錄足跡；已經在騎乘或行車提醒時不切換 */
         fun startRecord(context: Context) {
             if (_live.value != null) return
             route = null
