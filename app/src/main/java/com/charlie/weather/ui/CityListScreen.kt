@@ -7,8 +7,7 @@ import com.charlie.weather.ui.theme.glass
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.animation.animateContentSize
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,7 +29,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -48,18 +46,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,11 +87,9 @@ fun CityListScreen(
     onMove: (from: Int, to: Int) -> Unit,
     onClose: () -> Unit,
     onAddPlace: () -> Unit = {},
-    onEditPlace: (City) -> Unit = {},
     /** 天氣頁目前顯示的是第幾個地點，清單上標出來 */
     selectedIndex: Int = -1,
 ) {
-    var editing by rememberSaveable { mutableStateOf(false) }
     Column(
         Modifier
             .fillMaxSize()
@@ -105,24 +98,14 @@ fun CityListScreen(
             .imePadding()
             .padding(horizontal = 16.dp),
     ) {
-        // 標題列：左邊返回、中間標題、右邊編輯。設定只放在天氣頁右上角，這裡不重複。
+        // 標題列：左邊返回、右邊標題。設定只放在天氣頁右上角，這裡不重複。
         Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Palette.Ink)
             }
             Text("地點", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Palette.Ink, modifier = Modifier.weight(1f))
-            if (query.isBlank() && (editing || cities.size > 1)) {
-                TextButton(onClick = { editing = !editing }) {
-                    Text(
-                        if (editing) "完成" else "編輯",
-                        color = Palette.Primary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
         }
-        if (!editing) TextField(
+        TextField(
             value = query,
             onValueChange = onQueryChange,
             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -152,44 +135,38 @@ fun CityListScreen(
             ),
         )
 
-        if (query.isNotBlank() && !editing) {
+        if (query.isNotBlank()) {
             SearchResults(results, searching, onAdd)
         } else {
             Spacer(Modifier.height(4.dp))
-            ReorderableCityList(cities, weather, editing, selectedIndex, onSelect, onRemove, onMove, onEditPlace, onAddPlace)
+            ReorderableCityList(cities, weather, selectedIndex, onSelect, onRemove, onMove, onAddPlace)
         }
     }
 }
 
 /**
- * 城市列表（仿 iOS）：
- * - 一般模式：點卡片切換城市，向左滑刪除
- * - 編輯模式：按住右側 ≡ 拖曳排序；點左側 ⊖ 後再點「刪除」
- * 「我的位置」固定在最上方，不能刪除或移動。
+ * 城市列表，沒有編輯模式：
+ * - 點卡片切換到那個地點
+ * - 往左或往右滑到底刪除
+ * - 長按後上下拖曳調整順序
+ * 「我的位置」固定在最上方，不能刪除或移動。住家、公司等地址的名稱與地址在 設定 ＞ 我的地點 修改。
  */
 @Composable
 private fun ReorderableCityList(
     cities: List<City>,
     weather: Map<String, CityWeatherUi>,
-    editing: Boolean,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     onRemove: (City) -> Unit,
     onMove: (from: Int, to: Int) -> Unit,
-    onEditPlace: (City) -> Unit,
     onAddPlace: () -> Unit,
 ) {
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
     var draggingId by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
-    var confirmingDeleteId by remember { mutableStateOf<String?>(null) }
     val currentCities by rememberUpdatedState(cities)
     val currentOnMove by rememberUpdatedState(onMove)
-
-    LaunchedEffect(editing) {
-        if (!editing) confirmingDeleteId = null
-    }
 
     fun movable(key: Any?) = currentCities.any { it.id == key && !it.isCurrentLocation }
 
@@ -220,90 +197,46 @@ private fun ReorderableCityList(
                         translationY = dragOffset
                         scaleX = 1.03f
                         scaleY = 1.03f
+                        shadowElevation = 12f
                     }
             } else {
                 Modifier.animateItem()
             }
             val cityWeather = weather[city.id]?.weather
-            Box(itemModifier) {
-                when {
-                    editing -> Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.animateContentSize()) {
-                        if (city.isCurrentLocation) {
-                            Spacer(Modifier.width(48.dp))
-                        } else {
-                            IconButton(
-                                onClick = { confirmingDeleteId = if (confirmingDeleteId == city.id) null else city.id },
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                Box(
-                                    Modifier.size(24.dp).clip(CircleShape).background(Palette.Danger),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Box(Modifier.width(11.dp).height(2.dp).background(Color.White))
-                                }
-                            }
-                        }
-                        CityRow(
-                            city = city,
-                            weather = cityWeather,
-                            // 編輯模式點自訂地點（住家、公司…）可以修改名稱與地址
-                            onClick = {
-                                confirmingDeleteId = null
-                                if (city.label != null) onEditPlace(city)
+            val row = @Composable {
+                CityRow(city, cityWeather, onClick = { onSelect(index) }, selected = index == selectedIndex)
+            }
+            if (city.isCurrentLocation) {
+                Box(itemModifier) { row() }
+            } else {
+                Box(
+                    itemModifier.pointerInput(city.id) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = {
+                                draggingId = city.id
+                                dragOffset = 0f
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             },
-                            modifier = Modifier.weight(1f),
+                            onDrag = { change, amount ->
+                                change.consume()
+                                dragBy(city.id, amount.y)
+                            },
+                            onDragEnd = {
+                                draggingId = null
+                                dragOffset = 0f
+                            },
+                            onDragCancel = {
+                                draggingId = null
+                                dragOffset = 0f
+                            },
                         )
-                        if (confirmingDeleteId == city.id) {
-                            Box(
-                                Modifier
-                                    .padding(start = 8.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Palette.Danger)
-                                    .clickable {
-                                        confirmingDeleteId = null
-                                        onRemove(city)
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 20.dp),
-                            ) {
-                                Text("刪除", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        } else if (city.isCurrentLocation) {
-                            Spacer(Modifier.width(44.dp))
-                        } else {
-                            DragHandle(
-                                modifier = Modifier.pointerInput(city.id) {
-                                    detectDragGestures(
-                                        onDragStart = {
-                                            confirmingDeleteId = null
-                                            draggingId = city.id
-                                            dragOffset = 0f
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        },
-                                        onDrag = { change, amount ->
-                                            change.consume()
-                                            dragBy(city.id, amount.y)
-                                        },
-                                        onDragEnd = {
-                                            draggingId = null
-                                            dragOffset = 0f
-                                        },
-                                        onDragCancel = {
-                                            draggingId = null
-                                            dragOffset = 0f
-                                        },
-                                    )
-                                },
-                            )
-                        }
-                    }
-                    city.isCurrentLocation -> CityRow(city, cityWeather, onClick = { onSelect(index) }, selected = index == selectedIndex)
-                    else -> SwipeToDeleteRow(onDelete = { onRemove(city) }) {
-                        CityRow(city, cityWeather, onClick = { onSelect(index) }, selected = index == selectedIndex)
-                    }
+                    },
+                ) {
+                    SwipeToDeleteRow(onDelete = { onRemove(city) }) { row() }
                 }
             }
         }
-        if (!editing) item(key = "addPlace") {
+        item(key = "addPlace") {
             // 搜尋框加的是城市、鄉鎮；這裡加的是有名字的地址（住家、公司），之後出門可以直接選
             Row(
                 Modifier
@@ -325,24 +258,12 @@ private fun ReorderableCityList(
         item(key = "hint") {
             Column {
                 Text(
-                    if (editing) "按住右側 ≡ 拖曳調整順序；點住家、公司等地址可以改名稱與地址" else "向左滑可刪除",
+                    if (cities.size > 1) "左右滑可刪除，長按後拖曳可調整順序" else "",
                     fontSize = 12.sp,
                     color = Palette.Ink2,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                 )
                 Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
-            }
-        }
-    }
-}
-
-/** iOS 風格的三橫線拖曳把手 */
-@Composable
-private fun DragHandle(modifier: Modifier = Modifier) {
-    Box(modifier.size(44.dp), contentAlignment = Alignment.Center) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            repeat(3) {
-                Box(Modifier.width(20.dp).height(2.dp).clip(RoundedCornerShape(1.dp)).background(Palette.Ink2))
             }
         }
     }
@@ -354,7 +275,7 @@ private fun SwipeToDeleteRow(onDelete: () -> Unit, content: @Composable () -> Un
     val currentOnDelete by rememberUpdatedState(onDelete)
     val state = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
-            if (value == SwipeToDismissBoxValue.EndToStart) {
+            if (value != SwipeToDismissBoxValue.Settled) {
                 currentOnDelete()
                 true
             } else {
@@ -365,15 +286,16 @@ private fun SwipeToDeleteRow(onDelete: () -> Unit, content: @Composable () -> Un
     )
     SwipeToDismissBox(
         state = state,
-        enableDismissFromStartToEnd = false,
         backgroundContent = {
+            // 往哪邊滑，刪除圖示就出現在露出來的那一側
+            val fromStart = state.dismissDirection == SwipeToDismissBoxValue.StartToEnd
             Box(
                 Modifier
                     .fillMaxSize()
                     .clip(RoundedCornerShape(16.dp))
                     .background(Palette.Danger)
                     .padding(horizontal = 24.dp),
-                contentAlignment = Alignment.CenterEnd,
+                contentAlignment = if (fromStart) Alignment.CenterStart else Alignment.CenterEnd,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Filled.Delete, contentDescription = "刪除", tint = Color.White)

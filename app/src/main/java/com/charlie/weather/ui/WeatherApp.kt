@@ -396,10 +396,6 @@ fun WeatherApp(
                         editingPlace = null
                         showPlaceEditor = true
                     },
-                    onEditPlace = { city ->
-                        editingPlace = city
-                        showPlaceEditor = true
-                    },
                     onClose = {
                         vm.clearSearch()
                         showList = false
