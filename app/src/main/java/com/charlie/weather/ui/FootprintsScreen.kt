@@ -95,6 +95,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -180,7 +183,7 @@ internal fun rememberThumbs(journey: Journey, photoFiles: PhotoFiles): Map<Strin
 }
 
 /**
- * 「足跡」分頁：最上面「開始記錄」，下面是每次記錄、騎乘或直接出發記下的軌跡，依月份分組，新的在前。
+ * 「足跡」分頁：每次騎乘或直接出發記下的軌跡，依月份分組，新的在前。
  * 只存在手機裡，不上傳。
  */
 @Composable
@@ -188,8 +191,9 @@ fun FootprintsScreen(
     journeys: List<Journey>,
     onOpen: (Journey) -> Unit,
     onOpenSettings: () -> Unit,
+    /** 在清單上往左滑刪除一趟；底部會出現「復原」 */
+    onDelete: ((Journey) -> Unit)? = null,
     /** 開始只記錄足跡；已經在記錄、騎乘或行車提醒時為 null（進行中橫條會顯示） */
-    onStartRecording: (() -> Unit)? = null,
     photoFiles: PhotoFiles = { _, _, _ -> null },
     /** 挑好要匯入的 GPX 檔 */
     onImportGpx: (Uri) -> Unit = {},
@@ -231,7 +235,6 @@ fun FootprintsScreen(
                 }
             }
         }
-        onStartRecording?.let { start -> item { RecordCard(start) } }
         if (journeys.isEmpty()) {
             item {
                 Column(
@@ -240,7 +243,7 @@ fun FootprintsScreen(
                 ) {
                     Text("還沒有足跡", color = Palette.Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "按「開始記錄」，或在「出門」開始騎乘、直接出發，結束後就會存一趟足跡。也可以從右上角匯入其他 App 的 GPX 檔。只存在這支手機，不會上傳。",
+                        "在「出門」按「直接出發」或查路線後開始騎乘，結束後就會存一趟足跡。也可以從右上角匯入其他 App 的 GPX 檔。只存在這支手機，不會上傳。",
                         color = FootSecondary,
                         fontSize = 14.sp,
                     )
@@ -266,48 +269,21 @@ fun FootprintsScreen(
                     modifier = Modifier.padding(top = 8.dp),
                 )
             }
-            items(list, key = { it.id }) { j -> JourneyRow(j, zone, photoFiles, onClick = { onOpen(j) }) }
+            items(list, key = { it.id }) { j ->
+                if (onDelete != null) {
+                    SwipeToDeleteRow(onDelete = { onDelete(j) }, bothWays = false) {
+                        JourneyRow(j, zone, photoFiles, onClick = { onOpen(j) }, onDelete = { onDelete(j) })
+                    }
+                } else {
+                    JourneyRow(j, zone, photoFiles, onClick = { onOpen(j) })
+                }
+            }
         }
     }
 }
 
-/** 開始記錄：不設目的地、不提醒測速照相，只記軌跡 */
 @Composable
-private fun RecordCard(onStart: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(PanelColor)
-            .padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text("記錄這一趟", color = Palette.Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-            Text(
-                "不用設目的地，關掉螢幕也會繼續記錄；休息時可以暫停。",
-                color = FootSecondary,
-                fontSize = 13.sp,
-                lineHeight = 17.sp,
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        Text(
-            "● 開始記錄",
-            color = Palette.OnAccent,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(Palette.Accent)
-                .clickable(role = Role.Button, onClick = onStart)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-        )
-    }
-}
-
-@Composable
-private fun JourneyRow(journey: Journey, zone: ZoneId, photoFiles: PhotoFiles, onClick: () -> Unit) {
+private fun JourneyRow(journey: Journey, zone: ZoneId, photoFiles: PhotoFiles, onClick: () -> Unit, onDelete: (() -> Unit)? = null) {
     val start = journey.startDateTime(zone)
     val cover = rememberPhoto(journey.photos.firstOrNull()?.let { photoFiles(journey.id, it.id, true) }, thumbnail = true)
     Row(
@@ -315,6 +291,14 @@ private fun JourneyRow(journey: Journey, zone: ZoneId, photoFiles: PhotoFiles, o
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(PanelColor)
+            // 用 TalkBack 時滑不了，給一個「刪除」動作
+            .then(
+                if (onDelete != null) {
+                    Modifier.semantics { customActions = listOf(CustomAccessibilityAction("刪除") { onDelete(); true }) }
+                } else {
+                    Modifier
+                },
+            )
             .clickable(role = Role.Button, onClick = onClick)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -481,7 +465,7 @@ fun FootprintDetailScreen(
         ) {
             Stat("距離", "%.1f 公里".format(Locale.US, journey.distanceKm), Modifier.weight(1f))
             Stat("時間", durationLabel(journey.durationMinutes), Modifier.weight(1f))
-            Stat("平均時速", "%.0f 公里".format(Locale.US, journey.averageKmh), Modifier.weight(1f))
+            Stat("平均時速", "%.0f 公里/時".format(Locale.US, journey.averageKmh), Modifier.weight(1f))
             journey.climbM?.let { Stat("爬升", "%.0f 公尺".format(Locale.US, it), Modifier.weight(1f)) }
         }
         Column(
@@ -576,7 +560,7 @@ fun FootprintDetailScreen(
             onDismissRequest = { deleting = false },
             containerColor = Color.White,
             title = { Text("刪除這趟足跡？", color = Palette.Ink) },
-            text = { Text("刪除後無法復原。", color = FootSecondary) },
+            text = { Text("刪除後 5 秒內可以在足跡清單按「復原」。", color = FootSecondary) },
             confirmButton = {
                 TextButton(onClick = {
                     deleting = false

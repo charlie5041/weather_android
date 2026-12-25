@@ -59,7 +59,7 @@ class ScreenshotTest {
     @Test
     @Config(qualifiers = "w400dp-h2900dp-xhdpi")
     fun weatherPageFull() = capture("01_weather_page_full") {
-        CityWeatherPage(location, CityWeatherUi(weather = sampleWeather(code = 2, typhoon = true)), onRefresh = {})
+        CityWeatherPage(location, CityWeatherUi(weather = sampleWeather(code = 2, typhoon = true)), onRefresh = {}, page = 0, pageCount = 6, firstIsLocation = true)
     }
 
     @Test
@@ -198,8 +198,8 @@ class ScreenshotTest {
         FootprintsScreen(
             journeys = sampleJourneys,
             onOpen = {},
+            onDelete = {},
             onOpenSettings = {},
-            onStartRecording = {},
             today = LocalDate.of(2026, 10, 22),
             zone = ZoneOffset.ofHours(8),
         )
@@ -208,12 +208,16 @@ class ScreenshotTest {
     @Test
     @Config(qualifiers = "w400dp-h880dp-xhdpi")
     fun rideScreen() = capture("20_ride_screen") {
+        val t0 = 1_760_000_000_000L
         RideScreen(
             live = com.charlie.weather.data.LiveRide(
                 routeName = "中和區 → 內湖區",
                 title = "約 12 分鐘後可能下雨",
                 detail = "大安區一帶 · 降雨機率 70%。還有 6.4 公里，約 08:49 抵達",
                 speedKmh = 42,
+                gpsAt = t0 - 2_000L,
+                gpsAccuracyM = 6f,
+                showGps = true,
                 camera = "📷 前方 400 公尺測速照相・速限 50",
                 cameraDetail = "新北市中和區中正路",
                 recordedKm = 7.2,
@@ -222,6 +226,7 @@ class ScreenshotTest {
             onStop = {},
             onClose = {},
             onNavigate = {},
+            clock = { t0 },
         )
     }
 
@@ -249,7 +254,9 @@ class ScreenshotTest {
                 startedAt = t0,
                 pausedMs = 10 * 60_000L,
                 climbM = 236.0,
-                gps = com.charlie.weather.data.GpsSignal.GOOD,
+                gpsAt = t0 + 58 * 60_000L + 10_000L,
+                gpsAccuracyM = 6f,
+                showGps = true,
             ),
             onReportCamera = null,
             onStop = {},
@@ -280,7 +287,7 @@ class ScreenshotTest {
     @Test
     @Config(qualifiers = "w400dp-h500dp-xhdpi")
     fun footprintsEmpty() = capture("16_footprints_empty") {
-        FootprintsScreen(journeys = emptyList(), onOpen = {}, onOpenSettings = {}, onStartRecording = {}, today = LocalDate.of(2026, 10, 22))
+        FootprintsScreen(journeys = emptyList(), onOpen = {}, onOpenSettings = {}, today = LocalDate.of(2026, 10, 22))
     }
 
     @Test
@@ -367,6 +374,7 @@ class ScreenshotTest {
     fun cityList() = capture("03_city_list") {
         CityListScreen(
             cities = listOf(location, City("addr_1", "內湖區", "臺北市內湖區瑞光路100號", 25.08, 121.57, label = "住家", address = "臺北市內湖區瑞光路100號"), taipei, City("geo_2", "東京", "日本", 35.68, 139.69)),
+            selectedIndex = 0,
             weather = mapOf(
                 location.id to CityWeatherUi(sampleWeather(code = 2)),
                 "addr_1" to CityWeatherUi(sampleWeather(code = 3)),
@@ -381,7 +389,6 @@ class ScreenshotTest {
             onSelect = {},
             onRemove = {},
             onMove = { _, _ -> },
-            onOpenSettings = {},
             onClose = {},
         )
     }
@@ -412,7 +419,6 @@ class ScreenshotTest {
             onSelect = {},
             onRemove = {},
             onMove = { _, _ -> },
-            onOpenSettings = {},
             onClose = {},
         )
     }
@@ -431,6 +437,12 @@ class ScreenshotTest {
     @Config(qualifiers = "w400dp-h1700dp-xhdpi")
     fun settings() = capture("06_settings") {
         SettingsScreen(primaryCityName = "大安區", onDataSourceChanged = {}, onClose = {})
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h1900dp-xhdpi")
+    fun settingsOuting() = capture("06_settings_outing") {
+        SettingsScreen(primaryCityName = "大安區", onDataSourceChanged = {}, onClose = {}, scope = SettingsScope.OUTING)
     }
 
     private fun sampleWeather(code: Int, isDay: Boolean = true, alerts: Boolean = false, typhoon: Boolean = false): Weather {

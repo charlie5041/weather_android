@@ -81,7 +81,7 @@ class MainActivity : ComponentActivity() {
         if (intent?.action != ACTION_START_DRIVE) return
         if (LocationProvider(this).hasPermission()) {
             RideService.startDrive(this)
-            val text = if (AppSettings(this).speedCameras) "已開始行車提醒：前方有測速照相時通知" else "已開始行車提醒；測速照相提醒已關閉，可在設定 → 騎乘時開啟"
+            val text = if (AppSettings(this).speedCameras) "已開始行車提醒：前方有測速照相時通知" else "已開始行車提醒；測速照相提醒已關閉，可在出門設定 → 騎乘與直接出發開啟"
             Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(this, "需要定位權限才能提醒前方的測速照相", Toast.LENGTH_LONG).show()

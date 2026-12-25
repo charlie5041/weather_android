@@ -92,6 +92,14 @@ class RideService : Service() {
     private var lastStatusAt = 0L
     private var listener: LocationListener? = null
 
+    /**
+     * GPS 不設距離門檻（停著也每 [locationIntervalMs] 收到一次，時速才會變 0、GPS 訊號才不會誤判斷訊），
+     * 但只有離上次處理的點超過 [locationMinM] 才往下記錄足跡、判斷停留與測速照相，和以前系統過濾的效果一樣。
+     */
+    private var locationIntervalMs = LOCATION_MS
+    private var locationMinM = LOCATION_M
+    private var lastHandled: Location? = null
+
     /** 已提醒過的測速照相與提醒時間（同一處 [REALERT_MS] 內不重複） */
     private val alertedCameras = mutableMapOf<String, Long>()
 
@@ -338,12 +346,17 @@ class RideService : Service() {
                     lastGpsAccuracy = location.accuracy.takeIf { location.hasAccuracy() }
                     recentFixes.addLast(location)
                     while (recentFixes.size > 2 && location.time - recentFixes.first().time > SPEED_WINDOW_MS) recentFixes.removeFirst()
+                    val speed = speedKmh().takeUnless { paused }
+                    _live.update { it?.copy(speedKmh = speed, gpsAt = lastGpsAt, gpsAccuracyM = lastGpsAccuracy) }
+                    // 停著或移動不到門檻：只更新時速與 GPS 訊號
+                    val handled = lastHandled
+                    if (handled != null && handled.distanceTo(location) < locationMinM) return
                 } else if (now - lastGpsAt < GPS_FRESH_MS) {
                     // 有 GPS 時不用網路定位（精度差，混在一起會讓位置跳動）
                     return
                 }
+                lastHandled = location
                 lastLocation = location
-                speedKmh(location)?.let { speed -> _live.update { it?.copy(speedKmh = speed) } }
                 record(location)
                 trackMovement(location)
                 checkCameras(location)
@@ -360,10 +373,15 @@ class RideService : Service() {
         val frequent = recording || (route == null && settings.speedCameras) || routeCameras.isNotEmpty() || fixedCameras.isNotEmpty()
         val interval = if (frequent) CAMERA_LOCATION_MS else LOCATION_MS
         val distance = if (frequent) CAMERA_LOCATION_M else LOCATION_M
+        locationIntervalMs = interval
+        locationMinM = distance
+        lastHandled = null
         listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
             .filter { runCatching { lm.isProviderEnabled(it) }.getOrDefault(false) }
             .forEach { provider ->
-                runCatching { lm.requestLocationUpdates(provider, interval, distance, l, Looper.getMainLooper()) }
+                // GPS 不設距離門檻，網路定位照舊由系統過濾
+                val minM = if (provider == LocationManager.GPS_PROVIDER) 0f else distance
+                runCatching { lm.requestLocationUpdates(provider, interval, minM, l, Looper.getMainLooper()) }
             }
         listener = l
     }
@@ -522,15 +540,17 @@ class RideService : Service() {
 
     /**
      * 目前時速：取「定位回報的速度」與「最近幾秒移動距離換算的速度」較低者，
-     * 避免回報速度異常時誤提醒「請減速」。
+     * 避免回報速度異常時誤提醒「請減速」。只用 GPS；太久沒有 GPS（[GpsSignal.staleMs]）就是 null。
      */
-    private fun speedKmh(location: Location): Int? {
+    private fun speedKmh(): Int? {
         val first = recentFixes.firstOrNull()
-        val last = recentFixes.lastOrNull()
-        val seconds = if (first != null && last != null) (last.time - first.time) / 1000.0 else 0.0
+        val last = recentFixes.lastOrNull() ?: return null
+        // GPS 斷訊（只剩網路定位或完全沒定位）時不顯示斷訊前的舊時速
+        if (!GpsSignal.isFresh(System.currentTimeMillis() - lastGpsAt, GpsSignal.staleMs(locationIntervalMs))) return null
+        val seconds = if (first != null) (last.time - first.time) / 1000.0 else 0.0
         return CameraAlerts.speedKmh(
-            reportedKmh = if (location.hasSpeed()) location.speed * 3.6 else null,
-            meters = if (first != null && last != null) first.distanceTo(last).toDouble() else null,
+            reportedKmh = if (last.hasSpeed()) last.speed * 3.6 else null,
+            meters = if (first != null) first.distanceTo(last).toDouble() else null,
             seconds = seconds,
         )
     }
@@ -538,7 +558,7 @@ class RideService : Service() {
     /** 前方有測速照相時提醒；騎乘中偏離路線時不提醒（可能在別條路上） */
     private fun checkCameras(location: Location) {
         val position = LatLon(location.latitude, location.longitude)
-        val speed = speedKmh(location)
+        val speed = speedKmh()
         val data = route
         val progress = data?.let { RideTracker.progress(it.path, position) }
         val found: CameraAhead? = if (data != null && progress != null && progress.offRouteKm <= CAMERA_OFF_ROUTE_KM) {
@@ -600,7 +620,7 @@ class RideService : Service() {
             if (!drive) return
             val text = buildString {
                 when {
-                    !settings.speedCameras -> append(if (recording) "測速照相提醒已關閉，只記錄足跡" else "測速照相提醒已關閉（設定 → 騎乘時）")
+                    !settings.speedCameras -> append(if (recording) "測速照相提醒已關閉，只記錄足跡" else "測速照相提醒已關閉（出門設定 → 騎乘與直接出發）")
                     location == null -> append("正在取得位置…")
                     else -> append("前方 ${(CameraAlerts.ALERT_KM * 1000).toInt()} 公尺內有測速照相時提醒")
                 }
@@ -663,7 +683,7 @@ class RideService : Service() {
             routeName = route?.let { "${it.from.displayName} → ${it.to.displayName}" },
             title = title,
             detail = text,
-            speedKmh = if (paused) null else lastLocation?.let(::speedKmh),
+            speedKmh = if (paused) null else speedKmh(),
             camera = camera?.first,
             cameraDetail = camera?.second,
             recordedKm = recordedKm.takeIf { recording },
@@ -673,7 +693,10 @@ class RideService : Service() {
             pausedMs = pausedMs,
             pausedAt = pausedAt.takeIf { paused },
             climbM = climb.climbM.takeIf { recording && climb.hasAltitude },
-            gps = if (paused) null else GpsSignal.of(lastGpsAccuracy, lastGpsAt.takeIf { it > 0 }?.let { now - it }),
+            gpsAt = lastGpsAt.takeIf { it > 0 },
+            gpsAccuracyM = lastGpsAccuracy,
+            gpsStaleMs = GpsSignal.staleMs(locationIntervalMs),
+            showGps = !paused,
         )
     }
 
@@ -729,7 +752,7 @@ class RideService : Service() {
         val result = if (location == null) {
             null
         } else {
-            val speed = speedKmh(location) ?: 0
+            val speed = speedKmh() ?: 0
             val heading = location.bearing.toDouble().takeIf { location.hasBearing() && speed >= MIN_BEARING_KMH }
             repository.cameraReports.report(LatLon(location.latitude, location.longitude), heading)
         }
@@ -1019,7 +1042,7 @@ class RideService : Service() {
             ContextCompat.startForegroundService(context, Intent(context, RideService::class.java))
         }
 
-        /** 沒有目的地的行車提醒：只提醒測速照相 */
+        /** 直接出發（開著測速照相提醒時）：沒有目的地，提醒測速照相；照設定記錄足跡 */
         fun startDrive(context: Context) {
             route = null
             drive = true
@@ -1027,7 +1050,7 @@ class RideService : Service() {
             ContextCompat.startForegroundService(context, Intent(context, RideService::class.java))
         }
 
-        /** 只記錄足跡：不設目的地、不提醒測速照相；已經在騎乘或行車提醒時不切換 */
+        /** 直接出發（測速照相提醒關掉時）：只記錄足跡；已經在騎乘或行車提醒時不切換 */
         fun startRecord(context: Context) {
             if (_live.value != null) return
             route = null

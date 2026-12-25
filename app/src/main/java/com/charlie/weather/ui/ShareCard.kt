@@ -128,7 +128,7 @@ object ShareCard {
         val stats = listOf(
             "距離" to "%.1f 公里".format(Locale.US, journey.distanceKm),
             "時間" to durationLabel(journey.durationMinutes),
-            "平均時速" to "%.0f 公里".format(Locale.US, journey.averageKmh),
+            "平均時速" to "%.0f 公里/時".format(Locale.US, journey.averageKmh),
         )
         val column = contentWidth / stats.size
         val label = text(30f, secondary).apply { textAlign = Paint.Align.CENTER }

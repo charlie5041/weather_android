@@ -5,8 +5,8 @@ on:
     branches: ["**"]
     # 只改說明文件時不建置，省 Actions 分鐘數
     paths-ignore: ["**.md", "LICENSE"]
-  pull_request:
-    paths-ignore: ["**.md", "LICENSE"]
+  # 不另外用 pull_request 觸發：分支每次推送已經會跑，PR 上看得到同一個 commit 的結果。
+  # 兩個都開時同一次推送會跑兩遍，失敗時也會寄兩封信。
   # 每週兩次在 main 上建置一次，讓 Gradle 依賴快取保持新鮮。
   # GitHub 會刪掉 7 天沒用到的快取；main 久沒合併時，下一次建置就得從 Maven Central 全部重抓，容易被限流（429）。
   # 排程只建置不發版（Firebase 那步只在 push main 與手動執行時跑）。
@@ -78,23 +78,26 @@ jobs:
         run: |
           set -o pipefail
           chmod +x gradlew
-          # 依賴下載被限流（429）或連線中斷時，等一下再整個重跑；測試失敗等其他錯誤不重試
-          gradle_retry() {
-            for attempt in 1 2 3; do
-              ./gradlew "$@" --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log" && return 0
-              if [ "$attempt" -lt 3 ] && grep -qE "status code 429|Too Many Requests|Could not (GET|HEAD|download) |Connection reset|Read timed out|Connect timed out" "$RUNNER_TEMP/gradle.log"; then
-                echo "::warning::下載依賴失敗（第 ${attempt} 次），可能被 Maven Central 限流，$((attempt * 60)) 秒後重試"
-                sleep $((attempt * 60))
-              else
-                return 1
-              fi
-            done
-          }
-          if [ "$BUILD_APK" != true ]; then
-            gradle_retry testDebugUnitTest
-            exit 0
-          fi
-          gradle_retry testDebugUnitTest assembleRelease
+          TASKS=(testDebugUnitTest)
+          if [ "$BUILD_APK" = true ]; then TASKS+=(assembleRelease); fi
+          # 只有下載失敗才重跑，最多 3 次，間隔 60、120 秒；真正的測試失敗不重跑，照樣讓建置失敗。
+          #   Gradle 依賴：log 出現 429 或連線中斷
+          #   Robolectric 的 Android 執行環境：測試結果出現 MavenArtifactFetcher
+          for attempt in 1 2 3; do
+            rm -rf app/build/test-results
+            ./gradlew "${TASKS[@]}" --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log" && break
+            if [ "$attempt" -lt 3 ] && {
+              grep -qE "status code 429|Too Many Requests|Could not (GET|HEAD|download) |Connection reset|Read timed out|Connect timed out" "$RUNNER_TEMP/gradle.log" ||
+              grep -rqs "MavenArtifactFetcher" app/build/test-results/
+            }; then
+              echo "::warning::下載失敗（第 ${attempt} 次），可能被 Maven Central 限流，$((attempt * 60)) 秒後重跑"
+              sleep $((attempt * 60))
+            else
+              exit 1
+            fi
+          done
+          du -sh "$HOME/.gradle/caches/robolectric-m2" 2>/dev/null || echo "::warning::沒有找到 robolectric-m2，快取設定可能沒生效"
+          [ "$BUILD_APK" = true ] || exit 0
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/MyWeather-1.0.${VERSION_CODE}.apk"
 

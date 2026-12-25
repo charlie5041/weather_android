@@ -15,6 +15,7 @@ import com.charlie.weather.data.BackgroundPower
 import com.charlie.weather.data.Track
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
+import com.charlie.weather.data.MyPlaces
 import com.charlie.weather.data.SharePrivacy
 import com.charlie.weather.data.City
 import com.charlie.weather.data.Commute
@@ -36,6 +37,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.Role
@@ -71,12 +73,13 @@ import androidx.compose.ui.graphics.Color
 import com.charlie.weather.ui.theme.AppTheme
 import com.charlie.weather.ui.theme.AuroraBackground
 import com.charlie.weather.ui.theme.Palette
-import com.charlie.weather.ui.theme.glass
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDateTime
 
@@ -113,12 +116,16 @@ fun WeatherApp(
     LaunchedEffect(live) { live?.let { lastLive = it } }
     var showList by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    // 天氣分頁的齒輪開天氣設定；出門、足跡分頁的齒輪開出門設定
+    var settingsScope by rememberSaveable { mutableStateOf(SettingsScope.WEATHER) }
     var detail by remember { mutableStateOf<DetailRequest?>(null) }
     var typhoonCityId by remember { mutableStateOf<String?>(null) }
     var showPlaceEditor by remember { mutableStateOf(false) }
     var editingPlace by remember { mutableStateOf<City?>(null) }
     var placePresetLabel by remember { mutableStateOf<String?>(null) }
     var settingsVersion by remember { mutableIntStateOf(0) }
+    // 設定頁不管是按左上返回、手勢返回或跳到別頁關掉，都重新讀設定（直接出發的說明文字、騎乘中畫面等）
+    LaunchedEffect(showSettings) { if (!showSettings) settingsVersion++ }
     var routeRequest by remember { mutableStateOf<RouteRequest?>(null) }
     var lastRouteRequest by remember { mutableStateOf<RouteRequest?>(null) }
     LaunchedEffect(routeRequest) { routeRequest?.let { lastRouteRequest = it } }
@@ -198,9 +205,11 @@ fun WeatherApp(
             showBatteryPrompt = true
         }
     }
+    // 沒有定位權限時跳對話框說明原因，可以直接允許或去系統設定（不只閃一下 Toast）
+    var locationAsk by remember { mutableStateOf<String?>(null) }
     fun startRide(data: RouteData) {
         if (!vm.hasLocationPermission()) {
-            Toast.makeText(context, "需要定位權限才能在路上提醒前方天氣", Toast.LENGTH_LONG).show()
+            locationAsk = "開始騎乘後要持續定位，才能在路上提醒前方天氣與測速照相、記錄足跡。"
         } else {
             RideService.start(context, data)
             Toast.makeText(context, "已開始：前方 20 分鐘內會下雨時通知", Toast.LENGTH_SHORT).show()
@@ -215,31 +224,50 @@ fun WeatherApp(
                 // 電池最佳化的提醒留在 App 裡，回來時看得到
                 promptBackgroundOnce(askActivity = false)
             } else {
-                Toast.makeText(context, "沒有定位權限，一路晴無法在導航時提醒天氣與測速", Toast.LENGTH_LONG).show()
+                // 先問權限，不直接切去導航，否則對話框要回來才看得到
+                locationAsk = "導航時一路晴在背景提醒前方天氣與測速照相、記錄足跡，需要定位權限。允許後再按一次導航。"
+                return
             }
         }
         openNavigation(context, data)
     }
-    fun startRecording() {
-        if (!vm.hasLocationPermission()) {
-            Toast.makeText(context, "需要定位權限才能記錄足跡", Toast.LENGTH_LONG).show()
-        } else {
-            RideService.startRecord(context)
-            showRide = true
-            promptBackgroundOnce()
-        }
-    }
     // 記錄還太短時結束要先確認（結束後不會存）
     var confirmShortStop by remember { mutableStateOf(false) }
+    // 一般結束也先確認：戴手套按「暫停」很容易按到旁邊的「結束」
+    var confirmStop by remember { mutableStateOf(false) }
     fun stopLive() {
-        if (live?.tooShort(System.currentTimeMillis()) == true) confirmShortStop = true else RideService.stop(context)
+        if (live?.tooShort(System.currentTimeMillis()) == true) confirmShortStop = true else confirmStop = true
     }
     val pagerState = rememberPagerState { cities.size }
     val scope = rememberCoroutineScope()
+    // 剛滑掉、還能復原的足跡：先從清單藏起來，5 秒後才真的刪檔，所以復原時路線、名稱、照片都還在。
+    // 這 5 秒內 App 被關掉，檔案就不會被刪，下次打開足跡還在（寧可留著也不要誤刪）。
+    var pendingDelete by remember { mutableStateOf<Journey?>(null) }
+    var deleteJob by remember { mutableStateOf<Job?>(null) }
+    fun deleteJourney(j: Journey) {
+        // 上一筆還在等復原時又刪一筆：上一筆立刻真的刪掉，底部只留最新一筆的復原
+        pendingDelete?.let { prev ->
+            deleteJob?.cancel()
+            scope.launch { journeyStore.delete(prev.id) }
+        }
+        pendingDelete = j
+        deleteJob = scope.launch {
+            delay(5_000)
+            journeyStore.delete(j.id)
+            if (pendingDelete?.id == j.id) pendingDelete = null
+        }
+    }
+    fun undoDeleteJourney() {
+        deleteJob?.cancel()
+        deleteJob = null
+        pendingDelete = null
+    }
     val commutePlaces = remember(cities) { Commute.homeAndWork(cities) }
     val privacyRadiusM = remember(settingsVersion) { AppSettings(context).sharePrivacyRadiusM }
-    val privacyZones = remember(cities, settingsVersion) {
-        SharePrivacy.zonesFrom(cities, AppSettings(context).sharePrivacyExcluded, privacyRadiusM)
+    // 常用路線用到、但已經從「我的地點」刪掉的住家、公司也照樣藏起來，免得清單空了隱私區就沒了
+    val missingPlaces = remember(cities, favorites) { MyPlaces.missingFromRoutes(cities, favorites) }
+    val privacyZones = remember(cities, missingPlaces, settingsVersion) {
+        SharePrivacy.zonesFrom(cities + missingPlaces, AppSettings(context).sharePrivacyExcluded, privacyRadiusM)
     }
 
     // 通知權限（Android 13+）只在第一次啟動時詢問一次，之後可在設定頁開啟
@@ -290,7 +318,10 @@ fun WeatherApp(
                 WeatherBackground(1, true)
                 CircularProgressIndicator(color = Palette.Primary, modifier = Modifier.align(Alignment.Center))
             } else {
-                val openSettings = { showSettings = true }
+                val openSettings = {
+                    settingsScope = if (tab == Tab.WEATHER) SettingsScope.WEATHER else SettingsScope.OUTING
+                    showSettings = true
+                }
                 when (tab) {
                     Tab.WEATHER -> HorizontalPager(
                         state = pagerState,
@@ -326,21 +357,35 @@ fun WeatherApp(
                         onOpenSettings = openSettings,
                         onNavigate = ::navigate,
                         onStartDrive = {
-                            if (!vm.hasLocationPermission()) {
-                                Toast.makeText(context, "需要定位權限才能提醒前方的測速照相", Toast.LENGTH_LONG).show()
-                            } else {
-                                RideService.startDrive(context)
-                                promptBackgroundOnce()
+                            val settings = AppSettings(context)
+                            when {
+                                // 兩項都關掉時按鈕沒有作用，帶去設定打開
+                                !settings.speedCameras && !settings.recordJourneys -> {
+                                    settingsScope = SettingsScope.OUTING
+                                    showSettings = true
+                                }
+                                !vm.hasLocationPermission() ->
+                                    locationAsk = "直接出發要持續定位，才能提醒前方的測速照相、記錄足跡。"
+                                // 只記錄足跡：和原本足跡分頁的「開始記錄」一樣，停下 1 小時才結束
+                                !settings.speedCameras -> {
+                                    RideService.startRecord(context)
+                                    showRide = true
+                                    promptBackgroundOnce()
+                                }
+                                else -> {
+                                    RideService.startDrive(context)
+                                    promptBackgroundOnce()
+                                }
                             }
                         },
                         recordJourneys = remember(settingsVersion) { AppSettings(context).recordJourneys },
                         speedCameras = remember(settingsVersion) { AppSettings(context).speedCameras },
                     )
                     Tab.FOOTPRINTS -> FootprintsScreen(
-                        journeys = journeys,
+                        journeys = pendingDelete?.let { p -> journeys.filter { it.id != p.id } } ?: journeys,
                         onOpen = { openJourneyId = it.id },
+                        onDelete = ::deleteJourney,
                         onOpenSettings = openSettings,
-                        onStartRecording = if (live == null) ::startRecording else null,
                         photoFiles = photoFiles,
                         onImportGpx = { uri ->
                             scope.launch {
@@ -362,6 +407,11 @@ fun WeatherApp(
                     )
                 }
                 Column(Modifier.align(Alignment.BottomCenter)) {
+                    if (tab == Tab.FOOTPRINTS) {
+                        pendingDelete?.let { j ->
+                            UndoBar(text = "已刪除「${j.title}」", onUndo = ::undoDeleteJourney, navigationBarInset = false)
+                        }
+                    }
                     // 騎乘中或行車提醒時，三個分頁都看得到狀態，點了打開騎乘中畫面
                     live?.let { LiveBar(it, onOpen = { showRide = true }, onStop = ::stopLive) }
                     TabBar(selected = tab, onSelect = { tab = it })
@@ -390,14 +440,11 @@ fun WeatherApp(
                         scope.launch { pagerState.scrollToPage(index) }
                     },
                     onRemove = vm::removeCity,
+                    onRestore = vm::restoreCity,
                     onMove = vm::moveCity,
-                    onOpenSettings = { showSettings = true },
+                    selectedIndex = pagerState.currentPage,
                     onAddPlace = {
                         editingPlace = null
-                        showPlaceEditor = true
-                    },
-                    onEditPlace = { city ->
-                        editingPlace = city
                         showPlaceEditor = true
                     },
                     onClose = {
@@ -414,11 +461,10 @@ fun WeatherApp(
                 SettingsScreen(
                     primaryCityName = cities.firstOrNull()?.name,
                     onDataSourceChanged = { vm.refreshAll(force = true) },
-                    onClose = {
-                        showSettings = false
-                        settingsVersion++
-                    },
+                    onClose = { showSettings = false },
                     places = cities,
+                    missingPlaces = missingPlaces,
+                    onRestorePlace = { vm.addCity(it) },
                     onAddPlace = {
                         editingPlace = null
                         showPlaceEditor = true
@@ -431,6 +477,8 @@ fun WeatherApp(
                         showSettings = false
                         showSetup = true
                     },
+                    scope = settingsScope,
+                    onSwitchScope = { settingsScope = it },
                 )
             }
             val detailRequest = detail
@@ -486,7 +534,7 @@ fun WeatherApp(
                             rideActive = riding,
                             onStartRide = ::startRide,
                             onNavigate = ::navigate,
-                            onStopRide = { RideService.stop(context) },
+                            onStopRide = ::stopLive,
                             onReportCamera = if (vm.canReportCameras) {
                                 { RideService.report(context) }
                             } else {
@@ -510,7 +558,7 @@ fun WeatherApp(
                         onRename = { name -> scope.launch { journeyStore.rename(j.id, name) } },
                         onDelete = {
                             openJourneyId = null
-                            scope.launch { journeyStore.delete(j.id) }
+                            deleteJourney(j)
                         },
                         onClose = { openJourneyId = null },
                         onAddPhotos = { uris ->
@@ -587,6 +635,49 @@ fun WeatherApp(
                     dismissButton = { TextButton(onClick = { confirmShortStop = false }) { Text("繼續記錄", color = Accent) } },
                 )
             }
+            if (confirmStop) {
+                AlertDialog(
+                    onDismissRequest = { confirmStop = false },
+                    title = { Text("結束這一趟？") },
+                    text = {
+                        Text(
+                            if (live?.recordedKm != null) "結束後這趟會存到足跡。" else "結束後不再提醒前方天氣與測速照相。",
+                            color = Palette.Ink2,
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            confirmStop = false
+                            RideService.stop(context)
+                        }) { Text("結束", color = Palette.Danger) }
+                    },
+                    dismissButton = { TextButton(onClick = { confirmStop = false }) { Text("繼續", color = Accent) } },
+                )
+            }
+            locationAsk?.let { reason ->
+                AlertDialog(
+                    onDismissRequest = { locationAsk = null },
+                    title = { Text("需要定位權限") },
+                    text = { Text("$reason\n\n如果之前選了「不允許」，請到系統設定 → 權限 → 位置開啟。", color = Palette.Ink2) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            locationAsk = null
+                            permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                        }) { Text("允許定位", color = Accent) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            locationAsk = null
+                            context.startActivity(
+                                android.content.Intent(
+                                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    android.net.Uri.fromParts("package", context.packageName, null),
+                                ),
+                            )
+                        }) { Text("去系統設定", color = Palette.Ink2) }
+                    },
+                )
+            }
             if (showBatteryPrompt) {
                 AlertDialog(
                     onDismissRequest = { showBatteryPrompt = false },
@@ -594,7 +685,7 @@ fun WeatherApp(
                     text = {
                         Text(
                             "這支手機對一路晴開著電池最佳化，關掉螢幕一段時間後，系統可能停掉定位，足跡和前方降雨提醒會斷掉。" +
-                                "建議到「應用程式資訊 → 電池」改成「不限制」。之後也可以在設定 → 足跡修改。",
+                                "建議到「應用程式資訊 → 電池」改成「不限制」。之後也可以在出門設定 → 足跡修改。",
                             color = Palette.Ink2,
                         )
                     },
@@ -700,7 +791,10 @@ private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier = 
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
-            .glass(RoundedCornerShape(24.dp), strong = true)
+            // 分頁列幾乎不透明：底下捲過去的預報文字不會透出來和分頁名稱疊在一起
+            .clip(RoundedCornerShape(24.dp))
+            .background(Palette.TabBar, RoundedCornerShape(24.dp))
+            .border(1.dp, Palette.GlassBorder, RoundedCornerShape(24.dp))
             .height(64.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

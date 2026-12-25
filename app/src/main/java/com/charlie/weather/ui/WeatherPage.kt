@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -133,6 +134,8 @@ fun CityWeatherPage(
                 }
                 item { HourlyCard(w, Modifier.fillMaxWidth()) { onOpenDetail(DetailMetric.TEMPERATURE, null) } }
                 item { DailyCard(w, Modifier.fillMaxWidth()) { date -> onOpenDetail(DetailMetric.TEMPERATURE, date) } }
+                // 雷達回波（台灣用氣象署、其他地方用 RainViewer）；捲到附近才下載
+                item { SkyCard(city, w.fetchedAtMillis, Modifier.fillMaxWidth()) }
                 if (w.typhoons.isNotEmpty()) {
                     item { TyphoonCard(w.typhoons, city, Modifier.fillMaxWidth(), onClick = onOpenTyphoon) }
                 }
@@ -209,7 +212,10 @@ private fun CardRow(
     }
 }
 
-/** 左上角切換地點（開啟地點列表）、頁點，右上角設定。 */
+/**
+ * 上方一列：左邊地點切換鈕（點了開地點清單），右邊設定。
+ * 地點名稱可以用到整列寬度；第幾頁的頁點放在下面一行，不和名稱搶位置。
+ */
 @Composable
 private fun TopBar(
     city: City,
@@ -219,54 +225,60 @@ private fun TopBar(
     onOpenList: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    Row(
-        Modifier.fillMaxWidth().statusBarsPadding().padding(top = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        // 「我的位置」或自訂的地點名稱（住家、公司…）加上行政區
-        val tag = city.label ?: if (city.isCurrentLocation) "我的位置" else null
-        Row(
-            Modifier
-                .weight(1f, fill = false)
-                .clip(RoundedCornerShape(50))
-                .background(Palette.Glass)
-                .clickable(role = Role.Button, onClickLabel = "切換地點", onClick = onOpenList)
-                .padding(start = 12.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (city.isCurrentLocation) {
-                Icon(Icons.Filled.LocationOn, contentDescription = null, tint = Palette.Ink, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
+    Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            // 目前位置有定位圖示就夠了，只寫地名；自訂地點寫「住家・內湖區」
+            val text = when {
+                city.label != null -> "${city.label}・${city.name}"
+                else -> city.name
             }
-            Text(
-                if (tag != null) "$tag・${city.name}" else city.name,
-                color = Palette.Ink,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = Palette.Ink, modifier = Modifier.size(20.dp))
+            Box(Modifier.weight(1f)) {
+            Row(
+                Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Palette.Glass)
+                    .clickable(role = Role.Button, onClickLabel = "切換地點", onClick = onOpenList)
+                    .padding(start = 14.dp, end = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (city.isCurrentLocation) {
+                    Icon(Icons.Filled.LocationOn, contentDescription = "我的位置", tint = Palette.Ink, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(
+                    text,
+                    color = Palette.Ink,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Spacer(Modifier.width(2.dp))
+                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, tint = Palette.Ink2, modifier = Modifier.size(20.dp))
+            }
+            }
+            Spacer(Modifier.width(8.dp))
+            IconButton(onClick = onOpenSettings) {
+                Icon(Icons.Filled.Settings, contentDescription = "設定", tint = LocalOnSky.current)
+            }
         }
-        Row(
-            Modifier.weight(1f).padding(start = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (pageCount > 1) {
+        if (pageCount > 1) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 repeat(pageCount) { i ->
-                    val color = if (i == page) LocalOnSky.current else LocalOnSky.current.copy(alpha = 0.4f)
+                    val color = if (i == page) LocalOnSky.current else LocalOnSky.current.copy(alpha = 0.35f)
                     if (i == 0 && firstIsLocation) {
-                        Icon(Icons.Filled.LocationOn, contentDescription = null, tint = color, modifier = Modifier.size(10.dp))
+                        Icon(Icons.Filled.LocationOn, contentDescription = null, tint = color, modifier = Modifier.size(11.dp))
                     } else {
-                        Box(Modifier.size(6.dp).clip(CircleShape).background(color))
+                        Box(Modifier.size(if (i == page) 8.dp else 6.dp).clip(CircleShape).background(color))
                     }
                 }
             }
-        }
-        IconButton(onClick = onOpenSettings) {
-            Icon(Icons.Filled.Settings, contentDescription = "設定", tint = LocalOnSky.current)
         }
     }
 }

@@ -24,6 +24,7 @@ data class LiveRide(
     val routeName: String?,
     val title: String,
     val detail: String,
+    /** 最近一筆 GPS 算出的目前時速（不是平均）；要用 [speedAt] 判斷是否已經過時 */
     val speedKmh: Int? = null,
     /** 最近一次測速照相提醒（提醒後一段時間內）的標題與內文 */
     val camera: String? = null,
@@ -39,8 +40,24 @@ data class LiveRide(
     val pausedAt: Long? = null,
     /** 記錄足跡時目前的累計爬升（公尺） */
     val climbM: Double? = null,
-    val gps: GpsSignal? = null,
+    /** 最近一筆 GPS 定位的時間（epoch 毫秒）與精度 */
+    val gpsAt: Long? = null,
+    val gpsAccuracyM: Float? = null,
+    /** 多久沒有 GPS 算斷訊（依定位間隔） */
+    val gpsStaleMs: Long = GpsSignal.STALE_MS,
+    /** 是否顯示 GPS 訊號（暫停時不顯示） */
+    val showGps: Boolean = false,
 ) {
+    /** 現在的 GPS 訊號：畫面每秒重算，斷訊時不用等服務下次更新 */
+    fun gps(now: Long): GpsSignal? =
+        if (!showGps) null else GpsSignal.of(gpsAccuracyM, gpsAt?.let { now - it }, gpsStaleMs)
+
+    /** 現在的時速：超過 [gpsStaleMs] 沒有 GPS 就不顯示斷訊前的舊時速 */
+    fun speedKmh(now: Long): Int? {
+        val at = gpsAt ?: return null
+        return speedKmh?.takeIf { GpsSignal.isFresh(now - at, gpsStaleMs) }
+    }
+
     /** 記錄的時間（扣掉暫停） */
     fun movingMs(now: Long): Long {
         val start = startedAt ?: return 0
@@ -63,8 +80,14 @@ enum class GpsSignal(val label: String) {
         /** 超過這麼久沒有 GPS 定位就當作沒訊號 */
         const val STALE_MS = 15_000L
 
-        fun of(accuracyM: Float?, ageMs: Long?): GpsSignal {
-            if (ageMs == null || ageMs > STALE_MS) return SEARCHING
+        /** 定位間隔是 [intervalMs] 時，多久沒有 GPS 才算斷訊：至少 [STALE_MS]，間隔長時放寬到兩個間隔多一點 */
+        fun staleMs(intervalMs: Long): Long = maxOf(STALE_MS, intervalMs * 2 + 5_000L)
+
+        /** 最近一筆 GPS 是 [ageMs] 前：還算有訊號嗎 */
+        fun isFresh(ageMs: Long, staleMs: Long = STALE_MS): Boolean = ageMs in 0..staleMs
+
+        fun of(accuracyM: Float?, ageMs: Long?, staleMs: Long = STALE_MS): GpsSignal {
+            if (ageMs == null || !isFresh(ageMs, staleMs)) return SEARCHING
             val accuracy = accuracyM ?: return WEAK
             return when {
                 accuracy > Track.MAX_ACCURACY_M -> WEAK

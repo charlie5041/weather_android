@@ -1,5 +1,10 @@
 package com.charlie.weather.ui
 
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.selection.toggleable
 import com.charlie.weather.ui.theme.Palette
 import com.charlie.weather.ui.theme.aurora
 
@@ -107,6 +112,7 @@ import com.charlie.weather.data.RouteForecast
 import com.charlie.weather.data.RoutePlanner
 import com.charlie.weather.data.RouteSource
 import com.charlie.weather.data.RouteStop
+import com.charlie.weather.data.weatherSourceNote
 import com.charlie.weather.data.StopGroup
 import com.charlie.weather.data.TravelMode
 import kotlinx.coroutines.CancellationException
@@ -197,6 +203,8 @@ fun RouteScreen(
     var pickTime by remember { mutableStateOf(false) }
     // 比較條從這個時間起每 30 分鐘一欄（通勤時間或自訂時間）；沒有時從現在起
     var anchor by remember { mutableStateOf(request.departure?.takeIf { it != openedAt }) }
+    // 抵達時間模式下使用者自己挑的時間（點比較條不算）
+    var arriveAnchor by remember { mutableStateOf<LocalDateTime?>(null) }
     var editFavorite by remember { mutableStateOf(false) }
     // 按「重試」時加一，重新查詢
     var reload by remember { mutableIntStateOf(0) }
@@ -207,7 +215,10 @@ fun RouteScreen(
     fun departureFor(route: RouteData?): LocalDateTime =
         arriveBy?.let { a -> route?.let { a.minusSeconds((it.path.durationMinutes * 60).roundToLong()) } ?: a.minusMinutes(30) } ?: departure
 
-    LaunchedEffect(from, to, via, mode, if (trafficAware) arriveBy ?: departure else null, reload) {
+    // 點比較條換出發時間只重新計算、不重查（天氣與路線已經下載）；用時間選擇器改時間時，
+    // 含路況的行車時間會依出發時間不同，才重查路線（沿途天氣有快取，不會再算 Open-Meteo 次數）
+    val trafficKey = if (!trafficAware) null else if (arriveBy != null) arriveAnchor else anchor
+    LaunchedEffect(from, to, via, mode, trafficKey, reload) {
         val a = from
         val b = to
         val previous = routes?.getOrNull(selected)
@@ -275,7 +286,16 @@ fun RouteScreen(
                 Box(Modifier.width(96.dp), contentAlignment = Alignment.CenterEnd) {
                     if (from != null && to != null) {
                         TextButton(onClick = { editFavorite = true }) {
-                            Text(if (favorite != null) "★ 常用" else "☆ 常用", color = Accent, fontSize = 16.sp)
+                            // 用向量星號，不用 ☆★ 文字符號（各家字型長得不一樣，讀螢幕也會念出符號名）
+                            Icon(
+                                // 還沒存：＋；已存：實心星
+                                if (favorite != null) Icons.Filled.Star else Icons.Filled.Add,
+                                contentDescription = null,
+                                tint = Accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("常用", color = Accent, fontSize = 16.sp)
                         }
                     }
                 }
@@ -322,6 +342,7 @@ fun RouteScreen(
                             // 改用目前這趟的抵達時間（進位到 5 分鐘）
                             val arrival = forecast?.arrival ?: openedAt.plusHours(1)
                             arriveBy = arrival.truncatedTo(ChronoUnit.MINUTES).plusMinutes(((5 - arrival.minute % 5) % 5).toLong())
+                            arriveAnchor = arriveBy
                         } else if (i == 0 && arriveBy != null) {
                             departure = effectiveDeparture.truncatedTo(ChronoUnit.MINUTES)
                             anchor = departure
@@ -469,6 +490,7 @@ fun RouteScreen(
             val time = if (picked.toLocalDate() == openedAt.toLocalDate() && picked.isBefore(openedAt.minusMinutes(5))) picked.plusDays(1) else picked
             if (arriving != null) {
                 arriveBy = time
+                arriveAnchor = time
             } else {
                 departure = time
                 anchor = time
@@ -616,7 +638,7 @@ fun RouteResult(
                 date + "%.1f 公里 · 約 %d 分鐘%s".format(
                     Locale.US,
                     data.path.distanceKm,
-                    data.path.durationMinutes.toInt().coerceAtLeast(1),
+                    data.path.durationMinutes.roundToInt().coerceAtLeast(1),
                     when (data.path.source) {
                         RouteSource.GOOGLE -> "（含路況）"
                         RouteSource.ESTIMATE -> "（直線估計）"
@@ -646,11 +668,20 @@ fun RouteResult(
                     }
                 }
             }
-            visibleNowcast(forecast)?.let { radar ->
+            val radar = visibleNowcast(forecast)
+            val radarNote = when {
+                radar != null -> "藍色區塊：雷達預估未來 1 小時雨量（${clock(radar.issued)} 資料）"
+                // 有下載雷達、但這個出發時間超出它的範圍：說清楚為什麼地圖上沒有藍色區塊
+                data.nowcast != null -> "雷達預估只涵蓋到 ${clock(data.nowcast.issued.plusMinutes(70))} 前出發（${clock(data.nowcast.issued)} 資料），" +
+                    "這個時間不畫雨量區塊，路線顏色依逐時預報"
+                else -> null
+            }
+            radarNote?.let { note ->
                 Text(
-                    "藍色區塊：雷達預估未來 1 小時雨量（${clock(radar.issued)} 資料）",
+                    note,
                     color = Palette.Ink2,
                     fontSize = 12.sp,
+                    lineHeight = 16.sp,
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
@@ -692,6 +723,15 @@ fun RouteResult(
                 .padding(horizontal = 4.dp)
                 .clickable { openInGoogleMaps(context, data) },
         )
+        weatherSourceNote(data.weatherSources)?.let { note ->
+            Text(
+                note,
+                color = Palette.Ink2,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
         // 只留 OpenStreetMap 授權要求的出處標示
         if (data.path.source == RouteSource.OSM || !googleMap) {
             Text(
@@ -761,21 +801,30 @@ private fun FavoriteDialog(
                         Text("出發時間", color = Palette.Ink, fontSize = 16.sp, modifier = Modifier.weight(1f))
                         Text("%02d:%02d ›".format(hour, minute), color = Accent, fontSize = 16.sp)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    // 每一天的點擊範圍是整格、至少 48dp 高（圓圈只是外觀），戴手套也按得到
+                    Row(Modifier.fillMaxWidth()) {
                         DayOfWeek.values().forEach { day ->
                             val on = day in days
-                            Text(
-                                weekdayLabel(day).takeLast(1),
-                                color = if (on) Palette.OnPrimary else Palette.Ink,
-                                fontSize = 14.sp,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(if (on) Palette.Primary else Palette.Well)
-                                    .clickable(role = Role.Checkbox) { days = if (on) days - day else days + day }
-                                    .padding(top = 6.dp),
-                            )
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .toggleable(value = on, role = Role.Checkbox) { days = if (on) days - day else days + day },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    weekdayLabel(day).takeLast(1),
+                                    color = if (on) Palette.OnPrimary else Palette.Ink,
+                                    fontSize = 15.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(if (on) Palette.Primary else Palette.Well)
+                                        .wrapContentHeight(),
+                                )
+                            }
                         }
                     }
                     Text("出發前 1.5 小時內會通知沿路天氣", color = Palette.Ink2, fontSize = 13.sp)
@@ -1111,9 +1160,9 @@ internal fun RideButtons(control: RideControl, mode: TravelMode, modifier: Modif
         val riding = mode == TravelMode.SCOOTER || mode == TravelMode.BIKE
         Text(
             when {
-                control.active -> "■ 結束沿路提醒"
-                riding -> "▶ 開始騎乘：前方下雨時通知"
-                else -> "▶ 開始出發：前方下雨時通知"
+                control.active -> "結束沿路提醒"
+                riding -> "開始騎乘：前方下雨時通知"
+                else -> "開始出發：前方下雨時通知"
             },
             color = if (control.active) Palette.Ink else Palette.OnAccent,
             fontSize = 16.sp,

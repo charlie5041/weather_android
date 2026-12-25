@@ -261,20 +261,24 @@ fun DailyCard(w: Weather, modifier: Modifier = Modifier, onDayClick: (LocalDate)
             ) {
                 Text(
                     if (i == 0) "今天" else weekdayLabel(d.date.dayOfWeek),
-                    modifier = Modifier.width(48.dp),
+                    modifier = Modifier.width(44.dp),
                     fontSize = 17.sp,
                     color = Palette.Ink,
                     fontWeight = FontWeight.Medium,
                 )
-                Column(Modifier.width(40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    WeatherIcon(d.weatherCode, true, size = 24.dp)
-                    if ((d.precipitationProbability ?: 0) >= 20) {
-                        Text("${d.precipitationProbability}%", fontSize = 12.sp, color = PrecipBlue, fontWeight = FontWeight.SemiBold)
-                    }
-                }
+                // 圖示固定在列的正中，降雨機率放在圖示右邊，不再把圖示往上推
+                WeatherIcon(d.weatherCode, true, size = 24.dp)
+                Text(
+                    (d.precipitationProbability ?: 0).takeIf { it >= 20 }?.let { "$it%" } ?: "",
+                    modifier = Modifier.width(40.dp).padding(start = 4.dp),
+                    fontSize = 13.sp,
+                    color = PrecipBlue,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
                 Text(
                     d.temperatureMin.deg(),
-                    modifier = Modifier.width(42.dp),
+                    modifier = Modifier.width(36.dp),
                     textAlign = TextAlign.End,
                     fontSize = 17.sp,
                     color = Secondary,

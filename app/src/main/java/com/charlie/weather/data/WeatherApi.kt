@@ -38,7 +38,29 @@ object WeatherApi {
     private const val DAILY_VARS = "weather_code,temperature_2m_max,temperature_2m_min," +
         "precipitation_probability_max,precipitation_sum,sunrise,sunset,uv_index_max"
 
+    /**
+     * 沿途預報只要逐時資料與日落時間（判斷會不會摸黑）。Open-Meteo 免費版超過 10 個變數就按比例多算次數，
+     * 而且多地點查詢每個地點各算一次；原本沿用城市頁的 32 個變數，一條路線最多 150 點就要算掉近 500 次，
+     * 每分鐘上限只有 600 次，按兩次重試就被擋。只取需要的變數（13 個）約省六成。
+     */
+    private const val ROUTE_CURRENT_VARS = "weather_code"
+    private const val ROUTE_DAILY_VARS = "sunrise,sunset"
+
+    /** 沿途預報的快取：同一個地點、同樣天數 [ROUTE_CACHE_MS] 內不重查（重試、換出發時間、行車中重算都用得到） */
+    private const val ROUTE_CACHE_MS = 20 * 60_000L
+    private const val ROUTE_CACHE_MAX = 400
+    /** 地點 → (查詢時間, 天數, JSON)；天數較多的快取也能給要較少天數的查詢用 */
+    private class RouteEntry(val at: Long, val days: Int, val json: String)
+    private val routeCache = object : LinkedHashMap<String, RouteEntry>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, RouteEntry>?) = size > ROUTE_CACHE_MAX
+    }
+
     private fun coord(value: Double) = String.format(Locale.US, "%.4f", value)
+
+    private fun routeKey(p: LatLon) = "${coord(p.latitude)},${coord(p.longitude)}"
+
+    /** 測試用：清掉沿途預報快取 */
+    internal fun clearRouteCache() = synchronized(routeCache) { routeCache.clear() }
 
     suspend fun fetchForecastJson(latitude: Double, longitude: Double): String = get(
         "$FORECAST_URL?latitude=${coord(latitude)}&longitude=${coord(longitude)}" +
@@ -55,7 +77,7 @@ object WeatherApi {
         val text = get(
             "$FORECAST_URL?latitude=${points.joinToString(",") { coord(it.latitude) }}" +
                 "&longitude=${points.joinToString(",") { coord(it.longitude) }}" +
-                "&current=$CURRENT_VARS&hourly=$HOURLY_VARS&daily=$DAILY_VARS" +
+                "&current=$ROUTE_CURRENT_VARS&hourly=$HOURLY_VARS&daily=$ROUTE_DAILY_VARS" +
                 "&timezone=auto&forecast_days=$days&wind_speed_unit=kmh"
         )
         // 單一地點時回傳物件，多個地點時回傳陣列
@@ -72,11 +94,29 @@ object WeatherApi {
      */
     suspend fun fetchForecastJsonsChunked(points: List<LatLon>, days: Int = 3): List<String?> = coroutineScope {
         if (points.isEmpty()) return@coroutineScope emptyList()
-        val chunks = points.chunked(CHUNK)
-        val results = chunks.map { chunk -> async { fetchWithRetry(chunk, days) } }.map { it.await() }
-        // 全部失敗時拋出最後一個錯誤，讓畫面說得出真正的原因（沒網路、額度用完、服務故障）
-        if (results.all { it.isFailure }) throw IOException("無法取得沿路預報", results.last().exceptionOrNull())
-        results.flatMapIndexed { i, r -> r.getOrNull() ?: List(chunks[i].size) { null } }
+        val now = System.currentTimeMillis()
+        val cached: List<String?> = synchronized(routeCache) {
+            points.map { p -> routeCache[routeKey(p)]?.takeIf { now - it.at < ROUTE_CACHE_MS && it.days >= days }?.json }
+        }
+        val missing = points.indices.filter { cached[it] == null }
+        if (missing.isEmpty()) return@coroutineScope cached
+        val chunks = missing.chunked(CHUNK)
+        val results = chunks.map { idx -> async { fetchWithRetry(idx.map(points::get), days) } }.map { it.await() }
+        // 全部失敗（而且沒有快取可用）時拋出最後一個錯誤，讓畫面說得出真正的原因（沒網路、額度用完、服務故障）
+        if (results.all { it.isFailure } && missing.size == points.size) {
+            throw IOException("無法取得沿路預報", results.last().exceptionOrNull())
+        }
+        val out = cached.toMutableList()
+        synchronized(routeCache) {
+            results.forEachIndexed { c, r ->
+                val jsons = r.getOrNull() ?: return@forEachIndexed
+                chunks[c].forEachIndexed { j, i ->
+                    out[i] = jsons[j]
+                    routeCache[routeKey(points[i])] = RouteEntry(now, days, jsons[j])
+                }
+            }
+        }
+        out
     }
 
     private suspend fun fetchWithRetry(chunk: List<LatLon>, days: Int): Result<List<String>> {
@@ -177,23 +217,24 @@ object WeatherApi {
             )
         }
 
+        // 沿途預報只查日出日落，其他每日欄位可能不存在（缺的當成沒有資料）
         val d = root.getJSONObject("daily")
         val dTime = d.getJSONArray("time")
-        val dCode = d.getJSONArray("weather_code")
-        val dMax = d.getJSONArray("temperature_2m_max")
-        val dMin = d.getJSONArray("temperature_2m_min")
-        val dPop = d.getJSONArray("precipitation_probability_max")
-        val dSum = d.getJSONArray("precipitation_sum")
-        val dRise = d.getJSONArray("sunrise")
-        val dSet = d.getJSONArray("sunset")
-        val dUv = d.getJSONArray("uv_index_max")
+        val dCode = d.optJSONArray("weather_code") ?: JSONArray()
+        val dMax = d.optJSONArray("temperature_2m_max")
+        val dMin = d.optJSONArray("temperature_2m_min")
+        val dPop = d.optJSONArray("precipitation_probability_max") ?: JSONArray()
+        val dSum = d.optJSONArray("precipitation_sum") ?: JSONArray()
+        val dRise = d.optJSONArray("sunrise") ?: JSONArray()
+        val dSet = d.optJSONArray("sunset") ?: JSONArray()
+        val dUv = d.optJSONArray("uv_index_max") ?: JSONArray()
         val daily = (0 until dTime.length()).mapNotNull { i ->
-            if (dMax.isNull(i) || dMin.isNull(i)) return@mapNotNull null
+            if (dMax?.isNull(i) == true || dMin?.isNull(i) == true) return@mapNotNull null
             DailyForecast(
                 date = LocalDate.parse(dTime.getString(i)),
                 weatherCode = dCode.intOr(i, 0),
-                temperatureMax = dMax.getDouble(i),
-                temperatureMin = dMin.getDouble(i),
+                temperatureMax = dMax?.getDouble(i) ?: Double.NaN,
+                temperatureMin = dMin?.getDouble(i) ?: Double.NaN,
                 precipitationProbability = dPop.intOrNull(i),
                 precipitationSum = dSum.dbl(i).takeUnless { it.isNaN() } ?: 0.0,
                 sunrise = dRise.timeOrNull(i),
