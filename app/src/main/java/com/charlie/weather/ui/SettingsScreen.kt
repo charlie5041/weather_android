@@ -69,6 +69,7 @@ import com.charlie.weather.data.City
 import com.charlie.weather.data.NotificationPreset
 import com.charlie.weather.data.NotificationToggles
 import com.charlie.weather.data.RoutePlanner
+import com.charlie.weather.data.MyPlaces
 import com.charlie.weather.data.SharePrivacy
 import com.charlie.weather.sync.MovementDetector
 import com.charlie.weather.sync.WeatherNotifier
@@ -94,6 +95,9 @@ fun SettingsScreen(
     places: List<City> = emptyList(),
     onAddPlace: () -> Unit = {},
     onEditPlace: (City) -> Unit = {},
+    /** 常用路線用到、但已經不在「我的地點」的地點，可以一鍵加回 */
+    missingPlaces: List<City> = emptyList(),
+    onRestorePlace: (City) -> Unit = {},
     /** 重新做一次出門設定（交通方式、住家公司、上下班時間） */
     onRunSetup: () -> Unit = {},
     scope: SettingsScope = SettingsScope.WEATHER,
@@ -272,29 +276,7 @@ fun SettingsScreen(
                 fontSize = 13.sp,
             )
 
-            SectionTitle("我的地點")
-            val myPlaces = places.filter { it.label != null && !it.isCurrentLocation }
-            Section {
-                myPlaces.forEach { place ->
-                    Row(
-                        Modifier.fillMaxWidth().clickable(role = Role.Button) { onEditPlace(place) }.padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(place.displayName, color = Palette.Ink, fontSize = 17.sp)
-                            Text(place.address ?: place.name, color = Palette.Ink2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Text("›", color = Palette.Ink2, fontSize = 20.sp)
-                    }
-                    HorizontalDivider(color = Palette.Divider)
-                }
-                Text(
-                    "＋ 新增住家、公司等地點",
-                    color = Accent,
-                    fontSize = 16.sp,
-                    modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onAddPlace).padding(vertical = 10.dp),
-                )
-            }
+            MyPlacesSection(places, missingPlaces, onAddPlace, onEditPlace, onRestorePlace)
             Text(
                 "用在常用路線的起終點、地點的降雨提醒，以及分享足跡時要藏起來的範圍。",
                 color = Palette.Ink2,
@@ -361,29 +343,7 @@ fun SettingsScreen(
                 fontSize = 13.sp,
             )
 
-            SectionTitle("我的地點")
-            val myPlaces = places.filter { it.label != null && !it.isCurrentLocation }
-            Section {
-                myPlaces.forEach { place ->
-                    Row(
-                        Modifier.fillMaxWidth().clickable(role = Role.Button) { onEditPlace(place) }.padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(place.displayName, color = Palette.Ink, fontSize = 17.sp)
-                            Text(place.address ?: place.name, color = Palette.Ink2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Text("›", color = Palette.Ink2, fontSize = 20.sp)
-                    }
-                    HorizontalDivider(color = Palette.Divider)
-                }
-                Text(
-                    "＋ 新增住家、公司等地點",
-                    color = Accent,
-                    fontSize = 16.sp,
-                    modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onAddPlace).padding(vertical = 10.dp),
-                )
-            }
+            MyPlacesSection(places, missingPlaces, onAddPlace, onEditPlace, onRestorePlace)
             Text(
                 "用在常用路線的起終點、地點的降雨提醒，以及分享足跡時要藏起來的範圍。",
                 color = Palette.Ink2,
@@ -402,9 +362,11 @@ fun SettingsScreen(
                     privacyRadius = it
                     settings.sharePrivacyRadiusM = it
                 }
-                places.filter { it.label != null && !it.isCurrentLocation }.forEach { place ->
+                (MyPlaces.saved(places) + missingPlaces).forEach { place ->
                     HorizontalDivider(color = Palette.Divider)
-                    ToggleRow(place.displayName, place.address ?: place.name, place.id !in privacyExcluded) { on ->
+                    val detail = place.address ?: place.name
+                    val subtitle = if (place in missingPlaces) "常用路線用到・$detail" else detail
+                    ToggleRow(place.displayName, subtitle, place.id !in privacyExcluded) { on ->
                         privacyExcluded = if (on) privacyExcluded - place.id else privacyExcluded + place.id
                         settings.sharePrivacyExcluded = privacyExcluded
                     }
@@ -604,6 +566,74 @@ private fun ToggleRow(title: String, description: String, checked: Boolean, onCh
             checked = checked,
             onCheckedChange = onChange,
             colors = SwitchDefaults.colors(checkedTrackColor = Palette.Dry, checkedThumbColor = Color.White),
+        )
+    }
+}
+
+/** 「我的地點」：城市列表裡有自訂名稱的地點，加上常用路線用到、但已經從清單刪掉的地點（可以加回） */
+@Composable
+private fun MyPlacesSection(
+    places: List<City>,
+    missingPlaces: List<City>,
+    onAddPlace: () -> Unit,
+    onEditPlace: (City) -> Unit,
+    onRestorePlace: (City) -> Unit,
+) {
+    SectionTitle("我的地點")
+    Section {
+        MyPlaces.saved(places).forEach { place ->
+            Row(
+                Modifier.fillMaxWidth().clickable(role = Role.Button) { onEditPlace(place) }.padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(place.displayName, color = Palette.Ink, fontSize = 17.sp)
+                    Text(place.address ?: place.name, color = Palette.Ink2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text("›", color = Palette.Ink2, fontSize = 20.sp)
+            }
+            HorizontalDivider(color = Palette.Divider)
+        }
+        missingPlaces.forEach { place ->
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(place.displayName, color = Palette.Ink, fontSize = 17.sp)
+                    Text(
+                        "常用路線用到，但不在我的地點・${place.address ?: place.name}",
+                        color = Palette.Ink2,
+                        fontSize = 13.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    "加回",
+                    color = Accent,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClickLabel = "把${place.displayName}加回我的地點") { onRestorePlace(place) }
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                )
+            }
+            HorizontalDivider(color = Palette.Divider)
+        }
+        Text(
+            "＋ 新增住家、公司等地點",
+            color = Accent,
+            fontSize = 16.sp,
+            modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onAddPlace).padding(vertical = 10.dp),
+        )
+    }
+    if (missingPlaces.isNotEmpty()) {
+        Text(
+            "這些地點之前從地點清單刪掉了，常用路線還記得原本的位置；分享足跡時仍會把它們周圍藏起來。加回後也會出現在天氣的地點清單。",
+            color = Palette.Ink2,
+            fontSize = 13.sp,
         )
     }
 }

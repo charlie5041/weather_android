@@ -164,7 +164,8 @@ fun CityListScreen(
     }
     removed?.let { (city, index) ->
         UndoBar(
-            text = "已刪除「${city.label ?: city.name}」",
+            // 住家、公司等自訂地點也是「我的地點」與分享足跡的隱私區，刪掉時說清楚
+            text = if (city.label != null) "已刪除「${city.label}」，也從我的地點與隱私區移除" else "已刪除「${city.name}」",
             onUndo = {
                 removed = null
                 onRestore(city, index)

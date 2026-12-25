@@ -15,6 +15,7 @@ import com.charlie.weather.data.BackgroundPower
 import com.charlie.weather.data.Track
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
+import com.charlie.weather.data.MyPlaces
 import com.charlie.weather.data.SharePrivacy
 import com.charlie.weather.data.City
 import com.charlie.weather.data.Commute
@@ -239,8 +240,10 @@ fun WeatherApp(
     val scope = rememberCoroutineScope()
     val commutePlaces = remember(cities) { Commute.homeAndWork(cities) }
     val privacyRadiusM = remember(settingsVersion) { AppSettings(context).sharePrivacyRadiusM }
-    val privacyZones = remember(cities, settingsVersion) {
-        SharePrivacy.zonesFrom(cities, AppSettings(context).sharePrivacyExcluded, privacyRadiusM)
+    // 常用路線用到、但已經從「我的地點」刪掉的住家、公司也照樣藏起來，免得清單空了隱私區就沒了
+    val missingPlaces = remember(cities, favorites) { MyPlaces.missingFromRoutes(cities, favorites) }
+    val privacyZones = remember(cities, missingPlaces, settingsVersion) {
+        SharePrivacy.zonesFrom(cities + missingPlaces, AppSettings(context).sharePrivacyExcluded, privacyRadiusM)
     }
 
     // 通知權限（Android 13+）只在第一次啟動時詢問一次，之後可在設定頁開啟
@@ -430,6 +433,8 @@ fun WeatherApp(
                     onDataSourceChanged = { vm.refreshAll(force = true) },
                     onClose = { showSettings = false },
                     places = cities,
+                    missingPlaces = missingPlaces,
+                    onRestorePlace = { vm.addCity(it) },
                     onAddPlace = {
                         editingPlace = null
                         showPlaceEditor = true
