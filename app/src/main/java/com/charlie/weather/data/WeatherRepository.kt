@@ -12,6 +12,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 import java.time.Duration
 import java.time.LocalDateTime
 
@@ -171,10 +172,17 @@ class WeatherRepository private constructor(context: Context) {
         val sampled = paths.map { RoutePlanner.sample(it, stepKm = settings.routeStepKm.toDouble()) }
         val points = sampled.flatten()
         // 相近的點合併查詢；分批並行，單一批次失敗只影響那些點
+        // Open-Meteo 整批查不到（額度用完、服務故障）時先不讓整條路線失敗：台灣的點改用氣象署鄉鎮預報
         val forecasts = async {
             val (sites, siteOf) = RoutePlanner.forecastGroups(points.map { it.position })
-            val jsons = WeatherApi.fetchForecastJsonsChunked(sites, RoutePlanner.forecastDays(departure))
-            siteOf.map { jsons.getOrNull(it) }
+            val jsons = try {
+                WeatherApi.fetchForecastJsonsChunked(sites, RoutePlanner.forecastDays(departure))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                return@async Result.failure<List<String?>>(e)
+            }
+            Result.success(siteOf.map { jsons.getOrNull(it) })
         }
         val cwaData = async {
             if (!settings.useCwa) return@async points.map<RoutePoint, CwaData?> { null }
@@ -207,18 +215,29 @@ class WeatherRepository private constructor(context: Context) {
             speedCameras() + mobile?.await().orEmpty()
         }
         val now = System.currentTimeMillis()
-        val jsons = forecasts.await()
+        val forecastResult = forecasts.await()
+        val jsons = forecastResult.getOrNull() ?: List(points.size) { null }
         val cwas = cwaData.await()
         val radar = nowcast.await()
         val allEvents = events.await()
         val allCameras = cameras.await()
-        val weathers = withContext(Dispatchers.Default) {
+        val resolved: List<Pair<Weather, WeatherSource>?> = withContext(Dispatchers.Default) {
             points.indices.map { i ->
-                jsons.getOrNull(i)?.let { json ->
-                    runCatching { WeatherApi.parse(json, null, now).withCwa(cwas.getOrNull(i)) }.getOrNull()
+                val cwa = cwas.getOrNull(i)
+                val fromOpenMeteo = jsons.getOrNull(i)?.let { json ->
+                    runCatching { WeatherApi.parse(json, null, now).withCwa(cwa) }.getOrNull()
+                }
+                when {
+                    fromOpenMeteo != null ->
+                        fromOpenMeteo to if (fromOpenMeteo.cwa != null) WeatherSource.OPEN_METEO_CWA else WeatherSource.OPEN_METEO
+                    else -> cwaOnlyWeather(cwa, now)?.let { it to WeatherSource.CWA_ONLY }
                 }
             }
         }
+        // 備援也沒有（國外、沒開氣象署資料）時照舊顯示 Open-Meteo 的錯誤原因
+        if (resolved.all { it == null }) forecastResult.exceptionOrNull()?.let { throw it }
+        val weathers = resolved.map { it?.first }
+        val sources = resolved.map { it?.second }
         var offset = 0
         paths.mapIndexed { k, path ->
             val count = sampled[k].size
@@ -230,6 +249,7 @@ class WeatherRepository private constructor(context: Context) {
                 from, to, mode, path, sampled[k], weathers.subList(offset, offset + count), via, radar, near, onRoute,
                 camerasChecked = cameraMode,
                 camerasUnavailable = cameraMode && speedCamerasUnavailable,
+                weatherSources = sources.subList(offset, offset + count),
             ).also { offset += count }
         }
     }

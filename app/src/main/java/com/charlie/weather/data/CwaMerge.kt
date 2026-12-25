@@ -133,6 +133,74 @@ fun Weather.withCwa(cwa: CwaData?, now: LocalDateTime = localNow()): Weather {
 
 private const val BIAS_HOURS = 6.0
 
+/**
+ * Open-Meteo 查不到（額度用完、服務故障）時的備援：只用氣象署鄉鎮預報組出逐時預報，
+ * 再照常套用測站與雨量站。鄉鎮預報只有約 3 天的逐時溫度、每 3 小時的降雨機率，
+ * 沒有雨量、風速與日出日落；不在台灣（沒有鄉鎮預報）時回傳 null。
+ */
+fun cwaOnlyWeather(
+    cwa: CwaData?,
+    fetchedAtMillis: Long,
+    now: LocalDateTime = LocalDateTime.now(java.time.ZoneOffset.ofHours(8)),
+): Weather? {
+    val forecast = cwa?.forecast ?: return null
+    val hourly = forecast.hourlyTemperature.toSortedMap().map { (time, temperature) ->
+        val block = forecast.blockAt(time)
+        HourlyForecast(
+            time = time,
+            temperature = temperature,
+            weatherCode = block?.wmoCode() ?: 2,
+            precipitationProbability = block?.precipitationProbability,
+            precipitation = 0.0,
+            isDay = time.hour in 6..17,
+            apparentTemperature = temperature,
+        )
+    }
+    if (hourly.isEmpty()) return null
+    val nowHour = now.withMinute(0).withSecond(0).withNano(0)
+    val first = hourly.minBy { kotlin.math.abs(Duration.between(it.time, nowHour).toMinutes()) }
+    val current = CurrentConditions(
+        time = nowHour,
+        temperature = first.temperature,
+        apparentTemperature = first.temperature,
+        humidity = 0,
+        dewPoint = Double.NaN,
+        isDay = nowHour.hour in 6..17,
+        precipitation = 0.0,
+        weatherCode = first.weatherCode,
+        cloudCover = 0,
+        pressure = Double.NaN,
+        windSpeed = Double.NaN,
+        windDirection = 0,
+        windGusts = Double.NaN,
+        visibility = Double.NaN,
+        uvIndex = Double.NaN,
+    )
+    val daily = forecast.daily.mapNotNull { d ->
+        if (d.max == null || d.min == null) return@mapNotNull null
+        DailyForecast(
+            date = d.date,
+            weatherCode = d.weatherCode?.let(CwaCodes::toWmo) ?: 2,
+            temperatureMax = d.max,
+            temperatureMin = d.min,
+            precipitationProbability = d.precipitationProbability,
+            precipitationSum = 0.0,
+            sunrise = null,
+            sunset = null,
+            uvIndexMax = Double.NaN,
+            description = d.weather,
+        )
+    }
+    return Weather(
+        current = current,
+        hourly = hourly,
+        daily = daily,
+        utcOffsetSeconds = 8 * 3600,
+        airQuality = null,
+        fetchedAtMillis = fetchedAtMillis,
+    ).withCwa(cwa, now)
+}
+
 private fun isRainCode(code: Int) = code in 51..67 || code in 80..82 || code in 95..99
 
 /**
