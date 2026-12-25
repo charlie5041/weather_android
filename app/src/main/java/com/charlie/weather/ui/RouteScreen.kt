@@ -112,6 +112,7 @@ import com.charlie.weather.data.RouteForecast
 import com.charlie.weather.data.RoutePlanner
 import com.charlie.weather.data.RouteSource
 import com.charlie.weather.data.RouteStop
+import com.charlie.weather.data.weatherSourceNote
 import com.charlie.weather.data.StopGroup
 import com.charlie.weather.data.TravelMode
 import kotlinx.coroutines.CancellationException
@@ -706,6 +707,15 @@ fun RouteResult(
                 .padding(horizontal = 4.dp)
                 .clickable { openInGoogleMaps(context, data) },
         )
+        weatherSourceNote(data.weatherSources)?.let { note ->
+            Text(
+                note,
+                color = Palette.Ink2,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
         // 只留 OpenStreetMap 授權要求的出處標示
         if (data.path.source == RouteSource.OSM || !googleMap) {
             Text(

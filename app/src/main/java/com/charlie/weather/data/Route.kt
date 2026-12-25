@@ -76,7 +76,36 @@ data class RouteData(
     val camerasChecked: Boolean = false,
     /** 設定開啟了測速照相提醒，但資料下載失敗、也沒有舊資料 */
     val camerasUnavailable: Boolean = false,
+    /** 各點天氣的來源，與 [weathers] 對齊（舊資料可能是空的） */
+    val weatherSources: List<WeatherSource?> = emptyList(),
 )
+
+/** 路線上一個點的天氣是從哪裡查的 */
+enum class WeatherSource {
+    /** Open-Meteo（國外，或沒開氣象署資料） */
+    OPEN_METEO,
+    /** Open-Meteo 再以氣象署鄉鎮預報、測站覆蓋 */
+    OPEN_METEO_CWA,
+    /** Open-Meteo 查不到（例如額度用完），只用氣象署鄉鎮預報 */
+    CWA_ONLY,
+}
+
+/** 路線結果最後一行：天氣資料從哪裡查的；Open-Meteo 查不到改用氣象署時也說一聲 */
+fun weatherSourceNote(sources: List<WeatherSource?>): String? {
+    val known = sources.filterNotNull()
+    if (known.isEmpty()) return null
+    val names = buildList {
+        if (known.any { it != WeatherSource.CWA_ONLY }) add("Open-Meteo")
+        if (known.any { it != WeatherSource.OPEN_METEO }) add("中央氣象署")
+    }
+    val fallback = known.count { it == WeatherSource.CWA_ONLY }
+    val missing = sources.size - known.size
+    return buildString {
+        append("天氣資料：").append(names.joinToString("、"))
+        if (fallback > 0) append("（Open-Meteo 暫時查不到，${sources.size} 個點中有 $fallback 個只用氣象署鄉鎮預報）")
+        if (missing > 0) append("。${missing} 個點查不到天氣")
+    }
+}
 
 /** 路線上一點在「經過時間」的天氣。 */
 data class RouteStop(
