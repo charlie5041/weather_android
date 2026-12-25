@@ -121,6 +121,8 @@ fun WeatherApp(
     var editingPlace by remember { mutableStateOf<City?>(null) }
     var placePresetLabel by remember { mutableStateOf<String?>(null) }
     var settingsVersion by remember { mutableIntStateOf(0) }
+    // 設定頁不管是按左上返回、手勢返回或跳到別頁關掉，都重新讀設定（直接出發的說明文字、騎乘中畫面等）
+    LaunchedEffect(showSettings) { if (!showSettings) settingsVersion++ }
     var routeRequest by remember { mutableStateOf<RouteRequest?>(null) }
     var lastRouteRequest by remember { mutableStateOf<RouteRequest?>(null) }
     LaunchedEffect(routeRequest) { routeRequest?.let { lastRouteRequest = it } }
@@ -426,10 +428,7 @@ fun WeatherApp(
                 SettingsScreen(
                     primaryCityName = cities.firstOrNull()?.name,
                     onDataSourceChanged = { vm.refreshAll(force = true) },
-                    onClose = {
-                        showSettings = false
-                        settingsVersion++
-                    },
+                    onClose = { showSettings = false },
                     places = cities,
                     onAddPlace = {
                         editingPlace = null
