@@ -423,7 +423,8 @@ object RoutePlanner {
         val reps = mutableListOf<LatLon>()
         val of = points.map { p ->
             val key = Math.round(p.latitude / cellDeg) to Math.round(p.longitude / cellDeg)
-            index.getOrPut(key) { reps += p; reps.lastIndex }
+            // 用格子中心當代表點：換出發時間後路線稍有不同，同一格仍對得上快取
+            index.getOrPut(key) { reps += LatLon(Math.round(key.first * cellDeg * 1e4) / 1e4, Math.round(key.second * cellDeg * 1e4) / 1e4); reps.lastIndex }
         }
         return reps to of
     }

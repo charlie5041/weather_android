@@ -203,6 +203,8 @@ fun RouteScreen(
     var pickTime by remember { mutableStateOf(false) }
     // 比較條從這個時間起每 30 分鐘一欄（通勤時間或自訂時間）；沒有時從現在起
     var anchor by remember { mutableStateOf(request.departure?.takeIf { it != openedAt }) }
+    // 抵達時間模式下使用者自己挑的時間（點比較條不算）
+    var arriveAnchor by remember { mutableStateOf<LocalDateTime?>(null) }
     var editFavorite by remember { mutableStateOf(false) }
     // 按「重試」時加一，重新查詢
     var reload by remember { mutableIntStateOf(0) }
@@ -213,7 +215,10 @@ fun RouteScreen(
     fun departureFor(route: RouteData?): LocalDateTime =
         arriveBy?.let { a -> route?.let { a.minusSeconds((it.path.durationMinutes * 60).roundToLong()) } ?: a.minusMinutes(30) } ?: departure
 
-    LaunchedEffect(from, to, via, mode, if (trafficAware) arriveBy ?: departure else null, reload) {
+    // 點比較條換出發時間只重新計算、不重查（天氣與路線已經下載）；用時間選擇器改時間時，
+    // 含路況的行車時間會依出發時間不同，才重查路線（沿途天氣有快取，不會再算 Open-Meteo 次數）
+    val trafficKey = if (!trafficAware) null else if (arriveBy != null) arriveAnchor else anchor
+    LaunchedEffect(from, to, via, mode, trafficKey, reload) {
         val a = from
         val b = to
         val previous = routes?.getOrNull(selected)
@@ -337,6 +342,7 @@ fun RouteScreen(
                             // 改用目前這趟的抵達時間（進位到 5 分鐘）
                             val arrival = forecast?.arrival ?: openedAt.plusHours(1)
                             arriveBy = arrival.truncatedTo(ChronoUnit.MINUTES).plusMinutes(((5 - arrival.minute % 5) % 5).toLong())
+                            arriveAnchor = arriveBy
                         } else if (i == 0 && arriveBy != null) {
                             departure = effectiveDeparture.truncatedTo(ChronoUnit.MINUTES)
                             anchor = departure
@@ -484,6 +490,7 @@ fun RouteScreen(
             val time = if (picked.toLocalDate() == openedAt.toLocalDate() && picked.isBefore(openedAt.minusMinutes(5))) picked.plusDays(1) else picked
             if (arriving != null) {
                 arriveBy = time
+                arriveAnchor = time
             } else {
                 departure = time
                 anchor = time

@@ -49,13 +49,15 @@ object WeatherApi {
     /** 沿途預報的快取：同一個地點、同樣天數 [ROUTE_CACHE_MS] 內不重查（重試、換出發時間、行車中重算都用得到） */
     private const val ROUTE_CACHE_MS = 20 * 60_000L
     private const val ROUTE_CACHE_MAX = 400
-    private val routeCache = object : LinkedHashMap<String, Pair<Long, String>>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, String>>?) = size > ROUTE_CACHE_MAX
+    /** 地點 → (查詢時間, 天數, JSON)；天數較多的快取也能給要較少天數的查詢用 */
+    private class RouteEntry(val at: Long, val days: Int, val json: String)
+    private val routeCache = object : LinkedHashMap<String, RouteEntry>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, RouteEntry>?) = size > ROUTE_CACHE_MAX
     }
 
     private fun coord(value: Double) = String.format(Locale.US, "%.4f", value)
 
-    private fun routeKey(p: LatLon, days: Int) = "${coord(p.latitude)},${coord(p.longitude)},$days"
+    private fun routeKey(p: LatLon) = "${coord(p.latitude)},${coord(p.longitude)}"
 
     /** 測試用：清掉沿途預報快取 */
     internal fun clearRouteCache() = synchronized(routeCache) { routeCache.clear() }
@@ -94,7 +96,7 @@ object WeatherApi {
         if (points.isEmpty()) return@coroutineScope emptyList()
         val now = System.currentTimeMillis()
         val cached: List<String?> = synchronized(routeCache) {
-            points.map { p -> routeCache[routeKey(p, days)]?.takeIf { now - it.first < ROUTE_CACHE_MS }?.second }
+            points.map { p -> routeCache[routeKey(p)]?.takeIf { now - it.at < ROUTE_CACHE_MS && it.days >= days }?.json }
         }
         val missing = points.indices.filter { cached[it] == null }
         if (missing.isEmpty()) return@coroutineScope cached
@@ -110,7 +112,7 @@ object WeatherApi {
                 val jsons = r.getOrNull() ?: return@forEachIndexed
                 chunks[c].forEachIndexed { j, i ->
                     out[i] = jsons[j]
-                    routeCache[routeKey(points[i], days)] = now to jsons[j]
+                    routeCache[routeKey(points[i])] = RouteEntry(now, days, jsons[j])
                 }
             }
         }
