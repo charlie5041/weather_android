@@ -489,6 +489,7 @@ fun FootprintDetailScreen(
         replay?.let { r ->
             ReplayBar(
                 replay = r,
+                distanceKm = journey.distanceKm,
                 progress = replayProgress,
                 playing = replaying,
                 speed = replaySpeed,
@@ -900,6 +901,8 @@ internal fun TrackMap(
 @Composable
 private fun ReplayBar(
     replay: TrackReplay,
+    /** 足跡記下的里程：精簡後的軌跡會短一點，暫停期間的直線也不算，所以依比例換成這個 */
+    distanceKm: Double,
     progress: Float,
     playing: Boolean,
     speed: Int,
@@ -909,7 +912,8 @@ private fun ReplayBar(
     onSpeed: () -> Unit,
 ) {
     val frame = replay.at(progress.toDouble())
-    val km = "%.1f / %.1f 公里".format(Locale.US, frame.km, replay.totalKm)
+    val walked = if (replay.totalKm > 0) frame.km / replay.totalKm * distanceKm else 0.0
+    val km = "%.1f / %.1f 公里".format(Locale.US, walked, distanceKm)
     val label = when {
         progress <= 0f && !playing -> "播放路線，看這趟從起點跑到終點"
         frame.time != null -> clock(LocalDateTime.ofInstant(Instant.ofEpochMilli(frame.time), zone)) + "　" + km
