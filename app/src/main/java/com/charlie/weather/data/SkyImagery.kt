@@ -43,30 +43,9 @@ object CwaRadarImage {
 }
 
 /**
- * 中央氣象署「高解析東亞紅外線彩色衛星雲圖」（O-B0032-002，向日葵衛星）。
- * 1200×1200 的 JPG，每 10 分鐘更新；紅外線日夜都看得到雲。
- * 說明檔寫的經緯度範圍（102～155E、0～50N）和圖上的海岸線對不起來，所以不在圖上標地點，
- * 只用大約的範圍判斷地點是否在東亞。
- */
-object CwaSatelliteImage {
-    const val IMAGE = "Observation/O-B0032-002.jpg"
-    const val META = "Observation/O-B0032-002.json"
-
-    fun covers(latitude: Double, longitude: Double): Boolean =
-        longitude in 100.0..148.0 && latitude in 2.0..48.0
-
-    fun parseTime(json: String): LocalDateTime? = runCatching {
-        val text = JSONObject(json).getJSONObject("cwaopendata").getJSONObject("dataset")
-            .getJSONObject("ObsTime").getString("Datetime")
-        OffsetDateTime.parse(text).withOffsetSameInstant(ZoneOffset.ofHours(8)).toLocalDateTime()
-    }.getOrNull()
-}
-
-/**
  * 氣象署網站上的過去時段圖片（開放資料只有最新一張），做動畫用。
  * 檔名依時間（台灣時間）決定，每 10 分鐘一張，網站保留一兩天：
  * - 雷達：CV1_TW_1000_yyyyMMddHHmm.png，和 O-A0058-003 同範圍、1000px（約 190KB）
- * - 衛星：LCC_IR1_CR_1000/LCC_IR1_CR_1000-yyyy-MM-dd-HH-mm.jpg，東亞紅外線彩色 1000px（約 390KB）
  * 最新一張的時間以開放資料說明檔的時間為準，不用下載網站上 1.7MB 的清單。
  */
 object CwaWebFrames {
@@ -76,15 +55,8 @@ object CwaWebFrames {
     const val RADAR_FRAMES = 13
     const val RADAR_STEP_MINUTES = 10L
 
-    /** 衛星：過去 2 小時、每 20 分鐘，共 7 張（約 2.7MB）；雲移動得慢，20 分鐘一張就看得出來 */
-    const val SATELLITE_FRAMES = 7
-    const val SATELLITE_STEP_MINUTES = 20L
-
     fun radarUrl(time: LocalDateTime): String =
         "$BASE/radar/CV1_TW_1000_%04d%02d%02d%02d%02d.png".format(Locale.US, time.year, time.monthValue, time.dayOfMonth, time.hour, time.minute)
-
-    fun satelliteUrl(time: LocalDateTime): String =
-        "$BASE/satellite/LCC_IR1_CR_1000/LCC_IR1_CR_1000-%04d-%02d-%02d-%02d-%02d.jpg".format(Locale.US, time.year, time.monthValue, time.dayOfMonth, time.hour, time.minute)
 
     /** 從最新一張往回推的時間，舊的在前。 */
     fun frameTimes(latest: LocalDateTime, count: Int, stepMinutes: Long): List<LocalDateTime> {
@@ -130,7 +102,7 @@ object RainViewer {
 }
 
 /**
- * 天氣頁「雷達與衛星」卡片用的圖檔下載與快取（cacheDir/sky）。
+ * 天氣頁「雷達回波」卡片用的圖檔下載與快取（cacheDir/sky）。
  * 檔案以改名方式整個換掉，同一個檔案同時只會有一個下載。
  */
 class SkyImageryCache(cacheDir: File) {
@@ -140,16 +112,6 @@ class SkyImageryCache(cacheDir: File) {
     data class Image(val file: File, val time: LocalDateTime?)
 
     suspend fun cwaRadar(): Image? = cwaImage(CwaRadarImage.IMAGE, CwaRadarImage.META, CwaRadarImage::parseTime)
-
-    /**
-     * 衛星雲圖：用網站上和動畫同一種投影的 1000px 圖（開始播放時畫面不會跳），
-     * 網站抓不到時退回開放資料的圖。
-     */
-    suspend fun cwaSatellite(): Image? {
-        val open = cwaImage(CwaSatelliteImage.IMAGE, CwaSatelliteImage.META, CwaSatelliteImage::parseTime) ?: return null
-        val time = open.time ?: return open
-        return cwaFrame(CwaWebFrames.satelliteUrl(time))?.let { Image(it, time) } ?: open
-    }
 
     /** 網站上某個時間的圖；檔名含時間，抓過就不再抓；沒有這張（404）時為 null。 */
     suspend fun cwaFrame(url: String): File? {

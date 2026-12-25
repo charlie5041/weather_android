@@ -64,7 +64,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.charlie.weather.data.City
 import com.charlie.weather.data.CwaRadarImage
-import com.charlie.weather.data.CwaSatelliteImage
 import com.charlie.weather.data.CwaWebFrames
 import com.charlie.weather.data.MapTile
 import com.charlie.weather.data.MapViewport
@@ -85,43 +84,15 @@ import java.time.ZoneOffset
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-private enum class SkyTab(val label: String) { Radar("雷達回波"), Satellite("衛星雲圖") }
-
 /**
- * 天氣頁「雷達與衛星」卡片。
- * 雷達：台灣附近用氣象署的雷達整合回波圖；其他地方用 RainViewer 的全球雷達，可播放過去 1 小時。
- * 衛星：東亞用氣象署的紅外線彩色衛星雲圖；其他地方沒有免費、每 10 分鐘更新的來源，不顯示這個分頁。
+ * 天氣頁「雷達回波」卡片（衛星雲圖看不出會不會下雨，2026-12-25 拿掉）。
+ * 台灣附近用氣象署的雷達整合回波圖，可播放過去 2 小時；其他地方用 RainViewer 的全球雷達，可播放過去 1 小時。
  * 卡片捲到畫面附近才會組成，所以沒看到就不會下載。
  */
 @Composable
 fun SkyCard(city: City, refreshKey: Long, modifier: Modifier = Modifier) {
-    val taiwanRadar = CwaRadarImage.covers(city.latitude, city.longitude)
-    val satellite = CwaSatelliteImage.covers(city.latitude, city.longitude)
-    var tab by remember(city.id) { mutableStateOf(SkyTab.Radar) }
-    GlassCard(if (satellite) "雷達與衛星雲圖" else "雷達回波", modifier) {
-        if (satellite) {
-            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SkyTab.entries.forEach { t ->
-                    val active = t == tab
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(if (active) Palette.Primary else Palette.Well)
-                            .clickable(role = Role.Tab) { tab = t },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(t.label, color = if (active) Palette.OnPrimary else Palette.Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-            }
-        }
-        when {
-            tab == SkyTab.Satellite && satellite -> CwaImageView(city, satelliteImage = true, refreshKey)
-            taiwanRadar -> CwaImageView(city, satelliteImage = false, refreshKey)
-            else -> RainViewerView(city, refreshKey)
-        }
+    GlassCard("雷達回波", modifier) {
+        if (CwaRadarImage.covers(city.latitude, city.longitude)) CwaRadarView(city, refreshKey) else RainViewerView(city, refreshKey)
     }
 }
 
@@ -179,37 +150,36 @@ internal fun observedLabel(observed: Instant, now: Instant = Instant.now(), zone
 private fun LocalDateTime.taiwanInstant(): Instant = toInstant(ZoneOffset.ofHours(8))
 
 /**
- * 氣象署的雷達圖或衛星雲圖：雷達圖上標出地點；點一下全螢幕放大。
- * 按播放才下載氣象署網站上過去 2 小時的圖（雷達 13 張約 2.5MB、衛星 7 張約 2.7MB），抓過的不再抓。
+ * 氣象署的雷達回波圖：標出地點；點一下全螢幕放大。
+ * 按播放才下載氣象署網站上過去 2 小時的圖（13 張約 2.5MB），抓過的不再抓。
  */
 @Composable
-private fun CwaImageView(city: City, satelliteImage: Boolean, refreshKey: Long) {
+private fun CwaRadarView(city: City, refreshKey: Long) {
     val context = LocalContext.current
-    var image by remember(satelliteImage) { mutableStateOf<ImageBitmap?>(null) }
-    var time by remember(satelliteImage) { mutableStateOf<LocalDateTime?>(null) }
-    var failed by remember(satelliteImage) { mutableStateOf(false) }
+    var image by remember { mutableStateOf<ImageBitmap?>(null) }
+    var time by remember { mutableStateOf<LocalDateTime?>(null) }
+    var failed by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
-    var playing by remember(satelliteImage) { mutableStateOf(false) }
+    var playing by remember { mutableStateOf(false) }
     // 動畫的每一張：時間 → 圖；沒下載到的時間不放進來
-    val frames = remember(satelliteImage, time) { mutableStateMapOf<LocalDateTime, ImageBitmap>() }
-    var frameTime by remember(satelliteImage) { mutableStateOf<LocalDateTime?>(null) }
-    var loadedCount by remember(satelliteImage, time) { mutableIntStateOf(0) }
-    LaunchedEffect(satelliteImage, refreshKey) {
+    val frames = remember(time) { mutableStateMapOf<LocalDateTime, ImageBitmap>() }
+    var frameTime by remember { mutableStateOf<LocalDateTime?>(null) }
+    var loadedCount by remember(time) { mutableIntStateOf(0) }
+    LaunchedEffect(refreshKey) {
         val cache = SkyImages.cache(context)
-        val result = if (satelliteImage) cache.cwaSatellite() else cache.cwaRadar()
+        val result = cache.cwaRadar()
         if (result == null) {
             failed = image == null
             return@LaunchedEffect
         }
-        // 雷達圖 3600px，縮成 1800px 還看得清楚鄉鎮；衛星圖 1000～1200px
+        // 雷達圖 3600px，縮成 1800px 還看得清楚鄉鎮
         SkyImages.decode(result.file, maxSide = 1800)?.let { image = it; failed = false }
         time = result.time
     }
     val latest = time
-    val times = remember(satelliteImage, latest) {
+    val times = remember(latest) {
         latest?.let {
-            if (satelliteImage) CwaWebFrames.frameTimes(it, CwaWebFrames.SATELLITE_FRAMES, CwaWebFrames.SATELLITE_STEP_MINUTES)
-            else CwaWebFrames.frameTimes(it, CwaWebFrames.RADAR_FRAMES, CwaWebFrames.RADAR_STEP_MINUTES)
+            CwaWebFrames.frameTimes(it, CwaWebFrames.RADAR_FRAMES, CwaWebFrames.RADAR_STEP_MINUTES)
         }.orEmpty()
     }
     LaunchedEffect(playing, times) {
@@ -223,7 +193,7 @@ private fun CwaImageView(city: City, satelliteImage: Boolean, refreshKey: Long) 
         launch {
             times.forEachIndexed { i, t ->
                 if (t !in frames) {
-                    val url = if (satelliteImage) CwaWebFrames.satelliteUrl(t) else CwaWebFrames.radarUrl(t)
+                    val url = CwaWebFrames.radarUrl(t)
                     cache.cwaFrame(url)?.let { f -> SkyImages.decode(f, maxSide = 1000)?.let { frames[t] = it } }
                 }
                 loadedCount = i + 1
@@ -244,8 +214,8 @@ private fun CwaImageView(city: City, satelliteImage: Boolean, refreshKey: Long) 
     }
     val shownTime = frameTime ?: time
     val shown = frameTime?.let { frames[it] } ?: image
-    val marker = if (satelliteImage) null else CwaRadarImage.position(city.latitude, city.longitude)
-    val description = if (satelliteImage) "東亞紅外線衛星雲圖" else "台灣雷達回波圖"
+    val marker = CwaRadarImage.position(city.latitude, city.longitude)
+    val description = "台灣雷達回波圖"
     Box(
         Modifier
             .fillMaxWidth()
@@ -263,7 +233,7 @@ private fun CwaImageView(city: City, satelliteImage: Boolean, refreshKey: Long) 
         if (image != null && times.isNotEmpty()) {
             PlayButton(
                 playing = playing,
-                label = if (satelliteImage) "播放過去 2 小時衛星雲圖" else "播放過去 2 小時雷達回波",
+                label = "播放過去 2 小時雷達回波",
                 onClick = { playing = !playing },
                 modifier = Modifier.align(Alignment.BottomStart).padding(6.dp),
             )
@@ -283,15 +253,14 @@ private fun CwaImageView(city: City, satelliteImage: Boolean, refreshKey: Long) 
         }
     }
     Spacer(Modifier.padding(top = 8.dp))
-    val source = if (satelliteImage) "中央氣象署・向日葵衛星紅外線" else "中央氣象署雷達整合回波"
+    val source = "中央氣象署雷達整合回波"
     Text(
         listOfNotNull(shownTime?.let { observedLabel(it.taiwanInstant()) }, source).joinToString("　"),
         color = Palette.Ink2,
         fontSize = 13.sp,
     )
     Text(
-        if (satelliteImage) "白色越亮雲越高越厚，彩色是可能有強對流的雲。按播放看過去 2 小時的變化，點圖可放大。"
-        else "藍綠是小雨，黃紅是大雨或雷雨；圓點是這個地點。按播放看過去 2 小時雨帶的移動，點圖可放大。",
+        "藍綠是小雨，黃紅是大雨或雷雨；圓點是這個地點。按播放看過去 2 小時雨帶的移動，點圖可放大。",
         color = Palette.Ink2,
         fontSize = 13.sp,
         lineHeight = 17.sp,
