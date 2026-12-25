@@ -62,9 +62,9 @@ internal fun quotaMessage(reason: String?, what: String): String {
         "minutely" in r || "minute" in r ->
             "天氣服務這一分鐘的查詢次數用完了，無法取得$what。等一分鐘再按重試"
         "hourly" in r || "hour" in r ->
-            "天氣服務這一小時的免費查詢次數用完了，無法取得$what。晚一點再試，或換 Wi-Fi／行動網路試試"
+            "天氣服務這一小時的免費查詢次數用完了，無法取得$what。晚一點再試，或換 Wi-Fi 或行動數據試試"
         "daily" in r || "tomorrow" in r ->
-            "天氣服務今天的免費查詢次數用完了，無法取得$what。可換 Wi-Fi／行動網路試試，否則隔天會恢復"
+            "天氣服務今天的免費查詢次數用完了，無法取得$what。可換 Wi-Fi 或行動數據試試，否則隔天會恢復"
         "monthly" in r ->
             "天氣服務這個月的免費查詢次數用完了，無法取得$what"
         else ->
