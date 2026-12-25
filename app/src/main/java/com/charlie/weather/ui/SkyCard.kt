@@ -65,6 +65,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.charlie.weather.data.City
 import com.charlie.weather.data.CwaRadarImage
 import com.charlie.weather.data.CwaSatelliteImage
+import com.charlie.weather.data.CwaWebFrames
 import com.charlie.weather.data.MapTile
 import com.charlie.weather.data.MapViewport
 import com.charlie.weather.data.RainViewer
@@ -177,7 +178,10 @@ internal fun observedLabel(observed: Instant, now: Instant = Instant.now(), zone
 
 private fun LocalDateTime.taiwanInstant(): Instant = toInstant(ZoneOffset.ofHours(8))
 
-/** 氣象署的一張圖：雷達圖上標出地點；點一下全螢幕放大。 */
+/**
+ * 氣象署的雷達圖或衛星雲圖：雷達圖上標出地點；點一下全螢幕放大。
+ * 按播放才下載氣象署網站上過去 2 小時的圖（雷達 13 張約 2.5MB、衛星 7 張約 2.7MB），抓過的不再抓。
+ */
 @Composable
 private fun CwaImageView(city: City, satelliteImage: Boolean, refreshKey: Long) {
     val context = LocalContext.current
@@ -185,6 +189,11 @@ private fun CwaImageView(city: City, satelliteImage: Boolean, refreshKey: Long) 
     var time by remember(satelliteImage) { mutableStateOf<LocalDateTime?>(null) }
     var failed by remember(satelliteImage) { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
+    var playing by remember(satelliteImage) { mutableStateOf(false) }
+    // 動畫的每一張：時間 → 圖；沒下載到的時間不放進來
+    val frames = remember(satelliteImage, time) { mutableStateMapOf<LocalDateTime, ImageBitmap>() }
+    var frameTime by remember(satelliteImage) { mutableStateOf<LocalDateTime?>(null) }
+    var loadedCount by remember(satelliteImage, time) { mutableIntStateOf(0) }
     LaunchedEffect(satelliteImage, refreshKey) {
         val cache = SkyImages.cache(context)
         val result = if (satelliteImage) cache.cwaSatellite() else cache.cwaRadar()
@@ -192,10 +201,49 @@ private fun CwaImageView(city: City, satelliteImage: Boolean, refreshKey: Long) 
             failed = image == null
             return@LaunchedEffect
         }
-        // 雷達圖 3600px，縮成 1800px 還看得清楚鄉鎮；衛星圖本來就 1200px
+        // 雷達圖 3600px，縮成 1800px 還看得清楚鄉鎮；衛星圖 1000～1200px
         SkyImages.decode(result.file, maxSide = 1800)?.let { image = it; failed = false }
         time = result.time
     }
+    val latest = time
+    val times = remember(satelliteImage, latest) {
+        latest?.let {
+            if (satelliteImage) CwaWebFrames.frameTimes(it, CwaWebFrames.SATELLITE_FRAMES, CwaWebFrames.SATELLITE_STEP_MINUTES)
+            else CwaWebFrames.frameTimes(it, CwaWebFrames.RADAR_FRAMES, CwaWebFrames.RADAR_STEP_MINUTES)
+        }.orEmpty()
+    }
+    LaunchedEffect(playing, times) {
+        if (!playing || times.isEmpty()) {
+            frameTime = null
+            return@LaunchedEffect
+        }
+        val cache = SkyImages.cache(context)
+        cache.prune()
+        // 從舊到新依序下載；邊下載邊播已經有的
+        launch {
+            times.forEachIndexed { i, t ->
+                if (t !in frames) {
+                    val url = if (satelliteImage) CwaWebFrames.satelliteUrl(t) else CwaWebFrames.radarUrl(t)
+                    cache.cwaFrame(url)?.let { f -> SkyImages.decode(f, maxSide = 1000)?.let { frames[t] = it } }
+                }
+                loadedCount = i + 1
+            }
+        }
+        var i = 0
+        while (true) {
+            val available = times.filter { it in frames }
+            if (available.isEmpty()) {
+                delay(300)
+                continue
+            }
+            i %= available.size
+            frameTime = available[i]
+            delay(if (i == available.lastIndex) 1500 else 500)
+            i += 1
+        }
+    }
+    val shownTime = frameTime ?: time
+    val shown = frameTime?.let { frames[it] } ?: image
     val marker = if (satelliteImage) null else CwaRadarImage.position(city.latitude, city.longitude)
     val description = if (satelliteImage) "東亞紅外線衛星雲圖" else "台灣雷達回波圖"
     Box(
@@ -204,26 +252,46 @@ private fun CwaImageView(city: City, satelliteImage: Boolean, refreshKey: Long) 
             .aspectRatio(1f)
             .clip(RoundedCornerShape(12.dp))
             .background(Palette.MapPlaceholder)
-            .clickable(enabled = image != null, onClickLabel = "放大") { fullscreen = true },
+            .clickable(enabled = image != null, onClickLabel = "放大") { playing = false; fullscreen = true },
         contentAlignment = Alignment.Center,
     ) {
-        val img = image
         when {
-            img != null -> MarkedImage(img, marker, description, Modifier.fillMaxSize())
+            shown != null -> MarkedImage(shown, marker, description, Modifier.fillMaxSize())
             failed -> Text("無法下載圖片，稍後下拉重新整理", color = Palette.Ink2, fontSize = 14.sp)
             else -> CircularProgressIndicator(color = Palette.Ink2)
+        }
+        if (image != null && times.isNotEmpty()) {
+            PlayButton(
+                playing = playing,
+                label = if (satelliteImage) "播放過去 2 小時衛星雲圖" else "播放過去 2 小時雷達回波",
+                onClick = { playing = !playing },
+                modifier = Modifier.align(Alignment.BottomStart).padding(6.dp),
+            )
+        }
+        if (playing && loadedCount < times.size) {
+            Text(
+                "下載中 $loadedCount/${times.size}",
+                color = Palette.Ink,
+                fontSize = 12.sp,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.85f))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            )
         }
     }
     Spacer(Modifier.padding(top = 8.dp))
     val source = if (satelliteImage) "中央氣象署・向日葵衛星紅外線" else "中央氣象署雷達整合回波"
     Text(
-        listOfNotNull(time?.let { observedLabel(it.taiwanInstant()) }, source).joinToString("　"),
+        listOfNotNull(shownTime?.let { observedLabel(it.taiwanInstant()) }, source).joinToString("　"),
         color = Palette.Ink2,
         fontSize = 13.sp,
     )
     Text(
-        if (satelliteImage) "白色越亮雲越高越厚，彩色是可能有強對流的雲。點圖可放大。"
-        else "藍綠是小雨，黃紅是大雨或雷雨；圓點是這個地點。點圖可放大。",
+        if (satelliteImage) "白色越亮雲越高越厚，彩色是可能有強對流的雲。按播放看過去 2 小時的變化，點圖可放大。"
+        else "藍綠是小雨，黃紅是大雨或雷雨；圓點是這個地點。按播放看過去 2 小時雨帶的移動，點圖可放大。",
         color = Palette.Ink2,
         fontSize = 13.sp,
         lineHeight = 17.sp,
@@ -231,6 +299,31 @@ private fun CwaImageView(city: City, satelliteImage: Boolean, refreshKey: Long) 
     val img = image
     if (fullscreen && img != null) {
         ZoomableImageDialog(img, marker, description, time?.let { observedLabel(it.taiwanInstant()) }) { fullscreen = false }
+    }
+}
+
+/** 地圖左下角的播放／停止圓鈕。 */
+@Composable
+private fun PlayButton(playing: Boolean, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    IconButton(
+        onClick = onClick,
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color.White.copy(alpha = 0.85f))
+            .semantics { contentDescription = if (playing) "停止播放" else label },
+    ) {
+        if (playing) {
+            // 核心圖示集沒有暫停圖示，自己畫兩條直線
+            Canvas(Modifier.size(24.dp)) {
+                val w = 4.dp.toPx()
+                val h = 14.dp.toPx()
+                val top = (size.height - h) / 2
+                drawRect(Palette.Ink, Offset(size.width / 2 - w - 2.dp.toPx(), top), androidx.compose.ui.geometry.Size(w, h))
+                drawRect(Palette.Ink, Offset(size.width / 2 + 2.dp.toPx(), top), androidx.compose.ui.geometry.Size(w, h))
+            }
+        } else {
+            Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Palette.Ink)
+        }
     }
 }
 
@@ -383,13 +476,13 @@ private fun RainViewerView(city: City, refreshKey: Long) {
         }
         LaunchedEffect(viewport, f) {
             shown.lastOrNull()?.let { loadFrame(it) }
-            // 地點所在的涵蓋範圍圖磚：透明表示這裡沒有雷達
+            // 地點所在的涵蓋範圍圖磚：沒有雷達的地方塗黑，有雷達的地方透明（2026-12-25 實測：太平洋中央全黑、台灣全透明）
             val centerTile = MapTile(zoom, (WebMercator.x(city.longitude, zoom, 256f) / 256).toInt(), (WebMercator.y(city.latitude, zoom, 256f) / 256).toInt())
             cache.rainViewerCoverage(f, centerTile)?.let { bytes ->
                 SkyImages.decodeBitmap(bytes)?.let { bmp ->
                     val px = (WebMercator.x(city.longitude, zoom, bmp.width.toFloat()) - centerTile.x * bmp.width).toInt().coerceIn(0, bmp.width - 1)
                     val py = (WebMercator.y(city.latitude, zoom, bmp.height.toFloat()) - centerTile.y * bmp.height).toInt().coerceIn(0, bmp.height - 1)
-                    covered = android.graphics.Color.alpha(bmp.getPixel(px, py)) > 0
+                    covered = android.graphics.Color.alpha(bmp.getPixel(px, py)) == 0
                 }
             }
         }
@@ -430,29 +523,12 @@ private fun RainViewerView(city: City, refreshKey: Long) {
             drawCircle(Color.White, 6.dp.toPx(), c)
             drawCircle(Palette.Danger, 4.dp.toPx(), c)
         }
-        // 播放鍵
-        IconButton(
+        PlayButton(
+            playing = playing,
+            label = "播放過去 1 小時",
             onClick = { playing = !playing; if (!playing) index = f.past.lastIndex },
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(6.dp)
-                .clip(RoundedCornerShape(50))
-                .background(Color.White.copy(alpha = 0.85f))
-                .semantics { contentDescription = if (playing) "停止播放" else "播放過去 1 小時" },
-        ) {
-            if (playing) {
-                // 核心圖示集沒有暫停圖示，自己畫兩條直線
-                Canvas(Modifier.size(24.dp)) {
-                    val w = 4.dp.toPx()
-                    val h = 14.dp.toPx()
-                    val top = (size.height - h) / 2
-                    drawRect(Palette.Ink, Offset(size.width / 2 - w - 2.dp.toPx(), top), androidx.compose.ui.geometry.Size(w, h))
-                    drawRect(Palette.Ink, Offset(size.width / 2 + 2.dp.toPx(), top), androidx.compose.ui.geometry.Size(w, h))
-                }
-            } else {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Palette.Ink)
-            }
-        }
+            modifier = Modifier.align(Alignment.BottomStart).padding(6.dp),
+        )
         Text(
             "© OpenStreetMap 貢獻者",
             color = Palette.Ink3,

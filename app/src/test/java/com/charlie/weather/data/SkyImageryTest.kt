@@ -70,4 +70,28 @@ class SkyImageryTest {
         assertNull(RainViewer.parseFrames("""{"host":"h","radar":{"past":[]}}"""))
         assertNull(RainViewer.parseFrames("not json"))
     }
+
+    @Test
+    fun cwaWebFrameUrlsMatchTheWebsite() {
+        // 2026-12-25 在氣象署網站實際下載成功的檔名
+        val t = LocalDateTime.of(2026, 12, 25, 10, 50)
+        assertEquals("https://www.cwa.gov.tw/Data/radar/CV1_TW_1000_202612251050.png", CwaWebFrames.radarUrl(t))
+        assertEquals(
+            "https://www.cwa.gov.tw/Data/satellite/LCC_IR1_CR_1000/LCC_IR1_CR_1000-2026-12-25-10-50.jpg",
+            CwaWebFrames.satelliteUrl(t),
+        )
+    }
+
+    @Test
+    fun frameTimesGoBackFromLatestOldestFirst() {
+        val latest = LocalDateTime.of(2026, 12, 25, 0, 10)
+        val radar = CwaWebFrames.frameTimes(latest, CwaWebFrames.RADAR_FRAMES, CwaWebFrames.RADAR_STEP_MINUTES)
+        assertEquals(13, radar.size)
+        assertEquals(LocalDateTime.of(2026, 12, 24, 22, 10), radar.first()) // 跨日
+        assertEquals(latest, radar.last())
+        val sat = CwaWebFrames.frameTimes(latest, CwaWebFrames.SATELLITE_FRAMES, CwaWebFrames.SATELLITE_STEP_MINUTES)
+        assertEquals(listOf(22 * 60 + 10, 22 * 60 + 30, 22 * 60 + 50, 23 * 60 + 10, 23 * 60 + 30, 23 * 60 + 50, 10), sat.map { it.hour * 60 + it.minute })
+        // 不是整 10 分的時間先往下取整
+        assertEquals(LocalDateTime.of(2026, 12, 25, 10, 50), CwaWebFrames.frameTimes(LocalDateTime.of(2026, 12, 25, 10, 57, 30), 1, 10).single())
+    }
 }
