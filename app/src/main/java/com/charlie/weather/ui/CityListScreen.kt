@@ -347,6 +347,8 @@ internal fun SwipeToDeleteRow(onDelete: () -> Unit, bothWays: Boolean = true, co
         state = state,
         enableDismissFromStartToEnd = bothWays,
         backgroundContent = {
+            // 卡片是半透明的毛玻璃，沒在滑的時候不畫紅底，否則會從卡片底下透出來
+            if (state.dismissDirection == SwipeToDismissBoxValue.Settled) return@SwipeToDismissBox
             // 往哪邊滑，刪除圖示就出現在露出來的那一側
             val fromStart = state.dismissDirection == SwipeToDismissBoxValue.StartToEnd
             Box(

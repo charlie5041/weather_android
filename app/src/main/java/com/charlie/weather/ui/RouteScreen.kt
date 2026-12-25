@@ -638,7 +638,7 @@ fun RouteResult(
                 date + "%.1f 公里 · 約 %d 分鐘%s".format(
                     Locale.US,
                     data.path.distanceKm,
-                    data.path.durationMinutes.toInt().coerceAtLeast(1),
+                    data.path.durationMinutes.roundToInt().coerceAtLeast(1),
                     when (data.path.source) {
                         RouteSource.GOOGLE -> "（含路況）"
                         RouteSource.ESTIMATE -> "（直線估計）"
@@ -668,11 +668,20 @@ fun RouteResult(
                     }
                 }
             }
-            visibleNowcast(forecast)?.let { radar ->
+            val radar = visibleNowcast(forecast)
+            val radarNote = when {
+                radar != null -> "藍色區塊：雷達預估未來 1 小時雨量（${clock(radar.issued)} 資料）"
+                // 有下載雷達、但這個出發時間超出它的範圍：說清楚為什麼地圖上沒有藍色區塊
+                data.nowcast != null -> "雷達預估只涵蓋到 ${clock(data.nowcast.issued.plusMinutes(70))} 前出發（${clock(data.nowcast.issued)} 資料），" +
+                    "這個時間不畫雨量區塊，路線顏色依逐時預報"
+                else -> null
+            }
+            radarNote?.let { note ->
                 Text(
-                    "藍色區塊：雷達預估未來 1 小時雨量（${clock(radar.issued)} 資料）",
+                    note,
                     color = Palette.Ink2,
                     fontSize = 12.sp,
+                    lineHeight = 16.sp,
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
