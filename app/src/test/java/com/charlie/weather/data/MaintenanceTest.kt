@@ -30,7 +30,7 @@ class MaintenanceTest {
 
     @Test
     fun dueSoonAndNotifyOncePerCycle() {
-        val item = MaintenanceItem("oil", "機油", 1000, since = 0, startKm = 950.0)
+        val item = MaintenanceItem("oil", "機油", 1000, since = hour, startKm = 950.0)
         val soon = Maintenance.statuses(listOf(item), emptyList()).single()
         assertTrue(soon.soon)
         assertFalse(soon.due)
