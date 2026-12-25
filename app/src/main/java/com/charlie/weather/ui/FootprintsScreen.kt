@@ -1007,7 +1007,6 @@ private fun GoogleTrackMap(
     modifier: Modifier,
 ) {
     val headPx = with(LocalDensity.current) { 18.dp.roundToPx() }
-    val headIcon = remember(headPx) { BitmapDescriptorFactory.fromBitmap(dotBitmap(headPx)) }
     val markerPx = with(LocalDensity.current) { 44.dp.roundToPx() }
     val path = remember(points) { points.map { LatLng(it.latitude, it.longitude) } }
     val cameraState = rememberCameraPositionState()
@@ -1037,6 +1036,8 @@ private fun GoogleTrackMap(
             val headState = rememberMarkerState(key = "replay_head")
             val head = done.last()
             androidx.compose.runtime.SideEffect { headState.position = head }
+            // 要在 GoogleMap 內才建立：地圖還沒初始化前呼叫 BitmapDescriptorFactory 會閃退
+            val headIcon = remember(headPx) { BitmapDescriptorFactory.fromBitmap(dotBitmap(headPx)) }
             Marker(state = headState, icon = headIcon, anchor = Offset(0.5f, 0.5f), zIndex = 4f, onClick = { true })
         } else if (path.size >= 2) {
             Polyline(points = path, color = Palette.Ink, width = 20f, jointType = JointType.ROUND, startCap = RoundCap(), endCap = RoundCap())
