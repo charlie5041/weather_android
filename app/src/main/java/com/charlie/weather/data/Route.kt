@@ -177,6 +177,9 @@ sealed interface RouteHazard {
     /** 有查測速照相，沿途沒有（只在沿路天氣畫面顯示，讓使用者知道功能有在運作） */
     object NoCameras : RouteHazard
 
+    /** 經過時沒在下雨，但前 3 小時內下過 [mm] 的雨，路面可能還濕；stop 是第一個這樣的點 */
+    data class WetRoad(val mm: Double, val stop: RouteStop) : RouteHazard
+
     /** 沿途最大的陣風（km/h） */
     data class Wind(val gustKmh: Double, val stop: RouteStop) : RouteHazard
 
@@ -517,13 +520,6 @@ object RoutePlanner {
             .filter { abs(Duration.between(it.time, time).toMinutes()) <= 60 }
             .minByOrNull { abs(Duration.between(it.time, time).toMinutes()) }
 
-    /** 機車、單車騎乘時的平均車速（km/h），用來算風寒；步行與汽車為 0 */
-    private fun ridingKmh(mode: TravelMode) = when (mode) {
-        TravelMode.SCOOTER -> 40.0
-        TravelMode.BIKE -> 18.0
-        else -> 0.0
-    }
-
     /**
      * 風寒體感（加拿大／美國氣象局公式），v 為氣溫 15°C 以下時的相對風速 km/h；
      * 公式原本適用 10°C 以下，台灣冬天騎車 15°C 也會覺得冷，延伸使用並不高於氣溫。
@@ -555,6 +551,9 @@ object RoutePlanner {
         // 道路事件最多列三則
         forecast.data.roadEvents.take(3).forEach { result += RouteHazard.Road(it) }
 
+        // 雨停了但剛下過：橋面、白線、人孔蓋會滑（只看機車與單車）
+        RideComfort.wetRoad(forecast)?.let { result += it }
+
         // 機車與單車 40 km/h（約 6 級）就容易被側風吹偏
         val gustLimit = if (mode == TravelMode.SCOOTER || mode == TravelMode.BIKE) 40.0 else 55.0
         stops.filter { it.hour?.windGusts?.isNaN() == false }
@@ -565,15 +564,10 @@ object RoutePlanner {
         sunset(forecast)?.let { result += it }
 
         if (exposed) {
-            val ride = ridingKmh(mode)
+            val ride = RideComfort.ridingKmh(mode)
             stops.mapNotNull { stop ->
                 val h = stop.hour ?: return@mapNotNull null
-                val feels = if (ride > 0 && h.temperature <= 15) {
-                    windChill(h.temperature, ride + (h.windSpeed.takeUnless { it.isNaN() } ?: 0.0))
-                } else {
-                    h.apparentTemperature.takeUnless { it.isNaN() } ?: h.temperature
-                }
-                Triple(stop, feels, h.temperature)
+                Triple(stop, RideComfort.feelsLike(h, ride), h.temperature)
             }.minByOrNull { it.second }
                 ?.takeIf { it.second <= if (ride > 0) 12.0 else 10.0 }
                 ?.let { (stop, feels, temperature) -> result += RouteHazard.Cold(feels, temperature, ride > 0, stop) }

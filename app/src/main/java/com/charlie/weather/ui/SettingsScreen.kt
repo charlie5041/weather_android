@@ -68,6 +68,7 @@ import com.charlie.weather.data.BackgroundPower
 import com.charlie.weather.data.City
 import com.charlie.weather.data.NotificationPreset
 import com.charlie.weather.data.NotificationToggles
+import com.charlie.weather.data.RideComfort
 import com.charlie.weather.data.RoutePlanner
 import com.charlie.weather.data.MyPlaces
 import com.charlie.weather.data.SharePrivacy
@@ -121,6 +122,7 @@ fun SettingsScreen(
     var voiceAlerts by remember { mutableStateOf(settings.voiceAlerts) }
     var recordJourneys by remember { mutableStateOf(settings.recordJourneys) }
     var keepScreenOn by remember { mutableStateOf(settings.keepScreenOnRiding) }
+    var scooterKmh by remember { mutableIntStateOf(settings.scooterKmh) }
     val journeyStore = remember { JourneyStore(context) }
     val journeysVersion by JourneyStore.changed.collectAsStateWithLifecycle()
     var journeyBytes by remember { mutableStateOf<Long?>(null) }
@@ -313,9 +315,15 @@ fun SettingsScreen(
                     keepScreenOn = it
                     settings.keepScreenOnRiding = it
                 }
+                HorizontalDivider(color = Palette.Divider)
+                ChoiceRow("機車平常時速", RideComfort.SCOOTER_KMH_OPTIONS, scooterKmh, { it.toString() }) {
+                    scooterKmh = it
+                    settings.scooterKmh = it
+                }
             }
             Text(
-                "測速照相使用警政署公布的固定式測速執法地點（每週更新）與使用者回報的移動式測速，與現場可能不同，請依實際速限行駛。",
+                "「騎乘體感」用機車平常時速（公里/時）算車速造成的風寒；單車以時速 ${RideComfort.BIKE_KMH.toInt()} 公里計算。" +
+                    "測速照相使用警政署公布的固定式測速執法地點（每週更新）與使用者回報的移動式測速，與現場可能不同，請依實際速限行駛。",
                 color = Palette.Ink2,
                 fontSize = 13.sp,
             )

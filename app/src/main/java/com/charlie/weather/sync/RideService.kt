@@ -27,6 +27,7 @@ import androidx.core.content.ContextCompat
 import com.charlie.weather.MainActivity
 import com.charlie.weather.R
 import com.charlie.weather.data.AppSettings
+import com.charlie.weather.data.Maintenance
 import com.charlie.weather.data.CameraAhead
 import com.charlie.weather.data.CameraAlerts
 import com.charlie.weather.data.CameraReportRepository
@@ -523,6 +524,7 @@ class RideService : Service() {
                 return@launch
             }
             JourneyStore.announce(journey)
+            checkMaintenance(app, store)
             // App 開著時有「足跡已儲存」的對話框；通知可以在設定關掉
             if (!notifySaved) return@launch
             val text = "%s · %.1f 公里 · %d 分鐘".format(Locale.US, journey.title, journey.distanceKm, journey.durationMinutes)
@@ -931,6 +933,7 @@ class RideService : Service() {
         private const val ID_CAMERA = 5003
         private const val ID_REPORT = 5004
         private const val ID_JOURNEY = 5005
+        private const val ID_MAINTENANCE = 5099
 
         /** 足跡的定位點每隔這麼久寫入檔案一次 */
         private const val FLUSH_MS = 30_000L
@@ -1012,10 +1015,21 @@ class RideService : Service() {
         val live: StateFlow<LiveRide?> = _live.asStateFlow()
 
         /** 「足跡已儲存」等結束後的通知；服務停止後才呼叫，只用 application context */
-        private fun savedNotice(app: Context, title: String, text: String) {
+        /** 這一趟騎完後有保養項目到期（每一輪只通知一次） */
+        private suspend fun checkMaintenance(app: Context, store: JourneyStore) {
+            val settings = AppSettings(app)
+            val items = Maintenance.fromJson(settings.maintenanceJson).takeIf { it.isNotEmpty() } ?: return
+            val due = Maintenance.toNotify(Maintenance.statuses(items, store.list()))
+            if (due.isEmpty()) return
+            settings.maintenanceJson = Maintenance.toJson(Maintenance.markNotified(items, due.map { it.item }))
+            val names = due.joinToString("、") { it.item.name }
+            savedNotice(app, "${names}該保養了", "已經超過設定的里程，換好後到足跡頁按「剛換好」重新計算", ID_MAINTENANCE)
+        }
+
+        private fun savedNotice(app: Context, title: String, text: String, id: Int = ID_JOURNEY) {
             try {
                 NotificationManagerCompat.from(app).notify(
-                    ID_JOURNEY,
+                    id,
                     NotificationCompat.Builder(app, WeatherNotifier.CHANNEL_RIDE)
                         .setSmallIcon(R.drawable.ic_stat_weather)
                         .setContentTitle(title)

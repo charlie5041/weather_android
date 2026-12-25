@@ -31,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +46,7 @@ import com.charlie.weather.data.City
 import com.charlie.weather.data.Commute
 import com.charlie.weather.data.FavoriteRoute
 import com.charlie.weather.data.RouteData
+import com.charlie.weather.data.RideComfort
 import com.charlie.weather.data.RouteHazard
 import com.charlie.weather.data.RouteReminder
 import com.charlie.weather.data.TravelMode
@@ -220,8 +222,13 @@ private fun NextTripCard(
                 Text(verdict.detail, fontSize = 14.sp, color = OutingSecondary, lineHeight = 19.sp)
                 Spacer(Modifier.height(10.dp))
                 RainTimeline(forecast, labelColor = OutingSecondary)
-                // 最多兩則其他提醒，特報優先（hazards 已依重要性排序）
-                RouteHazards(forecast.hazards.filterNot { it == RouteHazard.NoCameras }.take(2), Modifier.padding(top = 2.dp))
+                val feel = remember(forecast) { RideComfort.feel(forecast) }
+                feel?.let { RidingFeelPanel(it, Modifier.padding(top = 6.dp)) }
+                // 最多兩則其他提醒，特報優先（hazards 已依重要性排序）；冷的提醒已經在騎乘體感裡
+                RouteHazards(
+                    forecast.hazards.filterNot { it == RouteHazard.NoCameras }.withoutColdWhen(feel).take(2),
+                    Modifier.padding(top = 6.dp),
+                )
             }
             trip.loading -> Text("正在查沿路天氣…", fontSize = 14.sp, color = OutingSecondary, modifier = Modifier.padding(top = 6.dp))
             else -> Text("無法取得沿路天氣，點「看路線」重新查詢", fontSize = 14.sp, color = OutingSecondary, modifier = Modifier.padding(top = 6.dp))
