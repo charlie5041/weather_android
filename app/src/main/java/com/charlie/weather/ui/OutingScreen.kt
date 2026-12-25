@@ -329,7 +329,7 @@ internal fun DriveButton(onStart: () -> Unit, recordJourneys: Boolean, speedCame
                 speedCameras && recordJourneys -> "不設目的地・提醒測速照相並記錄足跡"
                 speedCameras -> "不設目的地・只提醒測速照相"
                 recordJourneys -> "不設目的地・只記錄足跡"
-                else -> "測速提醒與記錄足跡都關了，點這裡到設定打開"
+                else -> "測速提醒與記錄足跡都關了，點這裡到出門設定打開"
             },
             color = Palette.Ink,
             fontSize = 13.sp,

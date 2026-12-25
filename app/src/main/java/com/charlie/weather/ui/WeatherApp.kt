@@ -113,6 +113,8 @@ fun WeatherApp(
     LaunchedEffect(live) { live?.let { lastLive = it } }
     var showList by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    // 天氣分頁的齒輪開天氣設定；出門、足跡分頁的齒輪開出門設定
+    var settingsScope by rememberSaveable { mutableStateOf(SettingsScope.WEATHER) }
     var detail by remember { mutableStateOf<DetailRequest?>(null) }
     var typhoonCityId by remember { mutableStateOf<String?>(null) }
     var showPlaceEditor by remember { mutableStateOf(false) }
@@ -287,7 +289,10 @@ fun WeatherApp(
                 WeatherBackground(1, true)
                 CircularProgressIndicator(color = Palette.Primary, modifier = Modifier.align(Alignment.Center))
             } else {
-                val openSettings = { showSettings = true }
+                val openSettings = {
+                    settingsScope = if (tab == Tab.WEATHER) SettingsScope.WEATHER else SettingsScope.OUTING
+                    showSettings = true
+                }
                 when (tab) {
                     Tab.WEATHER -> HorizontalPager(
                         state = pagerState,
@@ -326,7 +331,10 @@ fun WeatherApp(
                             val settings = AppSettings(context)
                             when {
                                 // 兩項都關掉時按鈕沒有作用，帶去設定打開
-                                !settings.speedCameras && !settings.recordJourneys -> showSettings = true
+                                !settings.speedCameras && !settings.recordJourneys -> {
+                                    settingsScope = SettingsScope.OUTING
+                                    showSettings = true
+                                }
                                 !vm.hasLocationPermission() ->
                                     locationAsk = "直接出發要持續定位，才能提醒前方的測速照相、記錄足跡。"
                                 // 只記錄足跡：和原本足跡分頁的「開始記錄」一樣，停下 1 小時才結束
@@ -435,6 +443,8 @@ fun WeatherApp(
                         showSettings = false
                         showSetup = true
                     },
+                    scope = settingsScope,
+                    onSwitchScope = { settingsScope = it },
                 )
             }
             val detailRequest = detail
@@ -641,7 +651,7 @@ fun WeatherApp(
                     text = {
                         Text(
                             "這支手機對一路晴開著電池最佳化，關掉螢幕一段時間後，系統可能停掉定位，足跡和前方降雨提醒會斷掉。" +
-                                "建議到「應用程式資訊 → 電池」改成「不限制」。之後也可以在設定 → 足跡修改。",
+                                "建議到「應用程式資訊 → 電池」改成「不限制」。之後也可以在出門設定 → 足跡修改。",
                             color = Palette.Ink2,
                         )
                     },

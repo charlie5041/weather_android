@@ -33,7 +33,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -76,6 +76,15 @@ import com.charlie.weather.sync.WeatherSyncWorker
 
 private val SectionColor = PanelColor
 
+/**
+ * 設定分兩頁：天氣分頁的齒輪開「天氣設定」，出門與足跡分頁的齒輪開「出門設定」。
+ * 兩頁讀寫同一份 AppSettings；「我的地點」與通知權限提示兩頁都有。
+ */
+enum class SettingsScope(val title: String) {
+    WEATHER("天氣設定"),
+    OUTING("出門設定"),
+}
+
 @Composable
 fun SettingsScreen(
     primaryCityName: String?,
@@ -87,6 +96,9 @@ fun SettingsScreen(
     onEditPlace: (City) -> Unit = {},
     /** 重新做一次出門設定（交通方式、住家公司、上下班時間） */
     onRunSetup: () -> Unit = {},
+    scope: SettingsScope = SettingsScope.WEATHER,
+    /** 頁尾連到另一頁設定 */
+    onSwitchScope: (SettingsScope) -> Unit = {},
 ) {
     val context = LocalContext.current
     val settings = remember { AppSettings(context) }
@@ -112,7 +124,7 @@ fun SettingsScreen(
     var confirmClearJourneys by remember { mutableStateOf(false) }
     var privacyRadius by remember { mutableIntStateOf(settings.sharePrivacyRadiusM) }
     var privacyExcluded by remember { mutableStateOf(settings.sharePrivacyExcluded) }
-    val scope = rememberCoroutineScope()
+    val coroutineScope = rememberCoroutineScope()
 
     var backgroundOk by remember { mutableStateOf(BackgroundPower.unrestricted(context)) }
     var autoResume by remember { mutableStateOf(settings.autoResume) }
@@ -136,12 +148,13 @@ fun SettingsScreen(
             .fillMaxSize()
             .aurora()
             .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
+            // 切換天氣／出門設定時回到最上面
+            .verticalScroll(remember(scope) { ScrollState(0) })
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("設定", fontSize = 34.sp, fontWeight = FontWeight.Bold, color = Palette.Ink, modifier = Modifier.weight(1f))
+            Text(scope.title, fontSize = 34.sp, fontWeight = FontWeight.Bold, color = Palette.Ink, modifier = Modifier.weight(1f))
             IconButton(onClick = onClose) {
                 Icon(Icons.Filled.Close, contentDescription = "關閉", tint = Palette.Ink)
             }
@@ -150,7 +163,12 @@ fun SettingsScreen(
         if (!canNotify) {
             Section {
                 Text("通知目前未開啟", color = Palette.Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Text("開啟後才能收到降雨提醒、天氣特報與每日天氣。", color = Palette.Ink2, fontSize = 14.sp)
+                Text(
+                    if (scope == SettingsScope.WEATHER) "開啟後才能收到降雨提醒、天氣特報與每日天氣。"
+                    else "開啟後才能收到常用路線出發前的沿路天氣、騎乘中前方降雨與足跡已儲存。",
+                    color = Palette.Ink2,
+                    fontSize = 14.sp,
+                )
                 TextButton(onClick = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -161,94 +179,170 @@ fun SettingsScreen(
             }
         }
 
-        SectionTitle("天氣")
-        Section {
-            ChoiceRow("溫度", TemperatureUnit.entries, Units.temperature, { it.label }) {
-                Units.temperature = it
-                settings.temperatureUnit = it.name
-                WeatherSyncWorker.runNow(context)
-            }
-            HorizontalDivider(color = Palette.Divider)
-            ChoiceRow("風速", WindUnit.entries, Units.wind, { if (it == WindUnit.BEAUFORT) "蒲福風級" else it.label }) {
-                Units.wind = it
-                settings.windUnit = it.name
-            }
-            HorizontalDivider(color = Palette.Divider)
-            ToggleRow(
-                "使用中央氣象署資料",
-                "在台灣以最近測站實測、鄉鎮預報與天氣特報取代 Open-Meteo；關閉後全部使用 Open-Meteo",
-                useCwa,
-            ) {
-                useCwa = it
-                settings.useCwa = it
-                onDataSourceChanged()
-            }
-        }
-
-        SectionTitle("通知")
-        val preset = NotificationPreset.of(NotificationToggles(rain, warnings, morning, placeAlerts, routeReminders, rideRain, rideEnd))
-        fun applyPreset(p: NotificationPreset) {
-            settings.notificationToggles = p.toggles
-            rain = p.toggles.rain
-            warnings = p.toggles.warnings
-            morning = p.toggles.morning
-            placeAlerts = p.toggles.places
-            routeReminders = p.toggles.routes
-            rideRain = p.toggles.rideRain
-            rideEnd = p.toggles.rideEnd
-        }
-        var notifDetail by rememberSaveable { mutableStateOf(preset == null) }
-        Section {
-            ChoiceRow<NotificationPreset?>("通知量", NotificationPreset.entries, preset, { it?.label.orEmpty() }) { it?.let(::applyPreset) }
-            Text(
-                preset?.description ?: "自訂：下面的開關和任何一組都不同。",
-                color = Palette.Ink2,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(bottom = 6.dp),
-            )
-            HorizontalDivider(color = Palette.Divider)
-            // 個別開關預設收起來，設定頁不用捲三個螢幕；選了「自訂」組合時直接展開
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clickable(role = Role.Button, onClickLabel = if (notifDetail) "收起" else "展開") { notifDetail = !notifDetail },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("個別調整", color = Palette.Ink, fontSize = 17.sp, modifier = Modifier.weight(1f))
-                Text(if (notifDetail) "收起" else "7 項", color = Palette.Ink2, fontSize = 15.sp)
-            }
-            if (notifDetail) {
-                HorizontalDivider(color = Palette.Divider)
-                ToggleRow("天氣特報", "中央氣象署對所在縣市發布豪雨、強風、颱風等特報時通知", warnings) {
-                    warnings = it
-                    settings.warningAlerts = it
+        if (scope == SettingsScope.WEATHER) {
+            SectionTitle("天氣")
+            Section {
+                ChoiceRow("溫度", TemperatureUnit.entries, Units.temperature, { it.label }) {
+                    Units.temperature = it
+                    settings.temperatureUnit = it.name
+                    WeatherSyncWorker.runNow(context)
                 }
                 HorizontalDivider(color = Palette.Divider)
+                ChoiceRow("風速", WindUnit.entries, Units.wind, { if (it == WindUnit.BEAUFORT) "蒲福風級" else it.label }) {
+                    Units.wind = it
+                    settings.windUnit = it.name
+                }
+                HorizontalDivider(color = Palette.Divider)
+                ToggleRow(
+                    "使用中央氣象署資料",
+                    "在台灣以最近測站實測、鄉鎮預報與天氣特報取代 Open-Meteo；關閉後全部使用 Open-Meteo",
+                    useCwa,
+                ) {
+                    useCwa = it
+                    settings.useCwa = it
+                    onDataSourceChanged()
+                }
+            }
+
+            SectionTitle("通知")
+            val preset = NotificationPreset.of(NotificationToggles(rain, warnings, morning, placeAlerts, routeReminders, rideRain, rideEnd))
+            fun applyPreset(p: NotificationPreset) {
+                settings.notificationToggles = p.toggles
+                rain = p.toggles.rain
+                warnings = p.toggles.warnings
+                morning = p.toggles.morning
+                placeAlerts = p.toggles.places
+                routeReminders = p.toggles.routes
+                rideRain = p.toggles.rideRain
+                rideEnd = p.toggles.rideEnd
+            }
+            var notifDetail by rememberSaveable { mutableStateOf(preset == null) }
+            Section {
+                ChoiceRow<NotificationPreset?>("通知量", NotificationPreset.entries, preset, { it?.label.orEmpty() }) { it?.let(::applyPreset) }
+                Text(
+                    (preset?.description ?: "自訂：開關和任何一組都不同。") + "也包含出門設定裡的出門通知。",
+                    color = Palette.Ink2,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+                HorizontalDivider(color = Palette.Divider)
+                // 個別開關預設收起來，設定頁不用捲三個螢幕；選了「自訂」組合時直接展開
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClickLabel = if (notifDetail) "收起" else "展開") { notifDetail = !notifDetail },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("個別調整", color = Palette.Ink, fontSize = 17.sp, modifier = Modifier.weight(1f))
+                    Text(if (notifDetail) "收起" else "4 項", color = Palette.Ink2, fontSize = 15.sp)
+                }
+                if (notifDetail) {
+                    HorizontalDivider(color = Palette.Divider)
+                    ToggleRow("天氣特報", "中央氣象署對所在縣市發布豪雨、強風、颱風等特報時通知", warnings) {
+                        warnings = it
+                        settings.warningAlerts = it
+                    }
+                    HorizontalDivider(color = Palette.Divider)
+                    ToggleRow("降雨提醒", "未來 2 小時內降雨機率達 60% 時提醒（3 小時內不重複）；常用路線 2 小時內要出發時交給出發提醒", rain) {
+                        rain = it
+                        settings.rainAlerts = it
+                    }
+                    HorizontalDivider(color = Palette.Divider)
+                    ToggleRow("自訂地點提醒", "住家、公司等自訂地點也會收到降雨提醒與天氣特報", placeAlerts) {
+                        placeAlerts = it
+                        settings.placeAlerts = it
+                    }
+                    HorizontalDivider(color = Palette.Divider)
+                    ToggleRow("每日早晨天氣", "每天早上推送今日溫度、降雨機率與特報摘要", morning) {
+                        morning = it
+                        settings.morningSummary = it
+                    }
+                    if (morning) {
+                        HourChips(listOf(6, 7, 8, 9), morningHour) {
+                            morningHour = it
+                            settings.morningHour = it
+                        }
+                    }
+                }
+            }
+            Text(
+                "通知與小工具以「${primaryCityName ?: "城市列表第一個城市"}」為準（城市列表最上方的城市），背景約每 30 分鐘更新一次。",
+                color = Palette.Ink2,
+                fontSize = 13.sp,
+            )
+
+            SectionTitle("我的地點")
+            val myPlaces = places.filter { it.label != null && !it.isCurrentLocation }
+            Section {
+                myPlaces.forEach { place ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable(role = Role.Button) { onEditPlace(place) }.padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(place.displayName, color = Palette.Ink, fontSize = 17.sp)
+                            Text(place.address ?: place.name, color = Palette.Ink2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text("›", color = Palette.Ink2, fontSize = 20.sp)
+                    }
+                    HorizontalDivider(color = Palette.Divider)
+                }
+                Text(
+                    "＋ 新增住家、公司等地點",
+                    color = Accent,
+                    fontSize = 16.sp,
+                    modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onAddPlace).padding(vertical = 10.dp),
+                )
+            }
+            Text(
+                "用在常用路線的起終點、地點的降雨提醒，以及分享足跡時要藏起來的範圍。",
+                color = Palette.Ink2,
+                fontSize = 13.sp,
+            )
+
+            SectionTitle("桌面小工具")
+            Section {
+                Text("在桌面空白處長按 → 小工具 → 找到「一路晴」，拖曳到桌面即可。", color = Palette.Ink, fontSize = 15.sp)
+                Text("可調整成小、中、大三種尺寸：中型顯示逐時預報，大型再加上每日預報。", color = Palette.Ink2, fontSize = 14.sp)
+                TextButton(onClick = { WeatherSyncWorker.runNow(context) }) {
+                    Text("立即更新小工具", color = Palette.Primary, fontSize = 16.sp)
+                }
+            }
+        } else {
+            SectionTitle("騎乘與直接出發")
+            Section {
+                ToggleRow("測速照相提醒", "騎乘中與直接出發時，接近前 500 公尺提醒（機車與汽車）；沿路天氣也列出沿路的測速照相", speedCameras) {
+                    speedCameras = it
+                    settings.speedCameras = it
+                }
+                HorizontalDivider(color = Palette.Divider)
+                ToggleRow("記錄足跡", "騎乘中與直接出發時記錄路線，結束後存到足跡。只存在這支手機；記錄時定位較頻繁，比較耗電", recordJourneys) {
+                    recordJourneys = it
+                    settings.recordJourneys = it
+                }
+                HorizontalDivider(color = Palette.Divider)
+                ToggleRow("語音播報", "騎乘中與行車提醒時，用語音念出測速照相與前方降雨", voiceAlerts) {
+                    voiceAlerts = it
+                    settings.voiceAlerts = it
+                }
+                HorizontalDivider(color = Palette.Divider)
+                ToggleRow("騎乘中畫面保持螢幕開啟", "點進行中橫條打開的騎乘中畫面開著時，螢幕不會自動關閉；較耗電", keepScreenOn) {
+                    keepScreenOn = it
+                    settings.keepScreenOnRiding = it
+                }
+            }
+            Text(
+                "測速照相使用警政署公布的固定式測速執法地點（每週更新）與使用者回報的移動式測速，與現場可能不同，請依實際速限行駛。",
+                color = Palette.Ink2,
+                fontSize = 13.sp,
+            )
+
+            SectionTitle("出門通知")
+            Section {
                 ToggleRow("常用路線出發前", "設了出發時間的常用路線，出發前 1.5 小時內通知沿路天氣；各路線也可以個別關掉", routeReminders) {
                     routeReminders = it
                     settings.routeReminders = it
-                }
-                HorizontalDivider(color = Palette.Divider)
-                ToggleRow("降雨提醒", "未來 2 小時內降雨機率達 60% 時提醒（3 小時內不重複）；常用路線 2 小時內要出發時交給出發提醒", rain) {
-                    rain = it
-                    settings.rainAlerts = it
-                }
-                HorizontalDivider(color = Palette.Divider)
-                ToggleRow("自訂地點提醒", "住家、公司等自訂地點也會收到降雨提醒與天氣特報", placeAlerts) {
-                    placeAlerts = it
-                    settings.placeAlerts = it
-                }
-                HorizontalDivider(color = Palette.Divider)
-                ToggleRow("每日早晨天氣", "每天早上推送今日溫度、降雨機率與特報摘要", morning) {
-                    morning = it
-                    settings.morningSummary = it
-                }
-                if (morning) {
-                    HourChips(listOf(6, 7, 8, 9), morningHour) {
-                        morningHour = it
-                        settings.morningHour = it
-                    }
                 }
                 HorizontalDivider(color = Palette.Divider)
                 ToggleRow("騎乘中前方降雨", "騎乘中前方 20 分鐘內會遇到雨時通知並用語音提醒；進行中橫條一直都會顯示", rideRain) {
@@ -261,168 +355,143 @@ fun SettingsScreen(
                     settings.rideEndNotices = it
                 }
             }
-        }
-        Text(
-            "通知與小工具以「${primaryCityName ?: "城市列表第一個城市"}」為準（城市列表最上方的城市），背景約每 30 分鐘更新一次。",
-            color = Palette.Ink2,
-            fontSize = 13.sp,
-        )
+            Text(
+                "「通知量」一次調整全部通知（含天氣），在天氣設定裡。",
+                color = Palette.Ink2,
+                fontSize = 13.sp,
+            )
 
-        SectionTitle("騎乘與直接出發")
-        Section {
-            ToggleRow("測速照相提醒", "騎乘中與直接出發時，接近前 500 公尺提醒（機車與汽車）；沿路天氣也列出沿路的測速照相", speedCameras) {
-                speedCameras = it
-                settings.speedCameras = it
-            }
-            HorizontalDivider(color = Palette.Divider)
-            ToggleRow("記錄足跡", "騎乘中與直接出發時記錄路線，結束後存到足跡。只存在這支手機；記錄時定位較頻繁，比較耗電", recordJourneys) {
-                recordJourneys = it
-                settings.recordJourneys = it
-            }
-            HorizontalDivider(color = Palette.Divider)
-            ToggleRow("語音播報", "騎乘中與行車提醒時，用語音念出測速照相與前方降雨", voiceAlerts) {
-                voiceAlerts = it
-                settings.voiceAlerts = it
-            }
-            HorizontalDivider(color = Palette.Divider)
-            ToggleRow("騎乘中畫面保持螢幕開啟", "點進行中橫條打開的騎乘中畫面開著時，螢幕不會自動關閉；較耗電", keepScreenOn) {
-                keepScreenOn = it
-                settings.keepScreenOnRiding = it
-            }
-        }
-        Text(
-            "測速照相使用警政署公布的固定式測速執法地點（每週更新）與使用者回報的移動式測速，與現場可能不同，請依實際速限行駛。",
-            color = Palette.Ink2,
-            fontSize = 13.sp,
-        )
-
-        SectionTitle("我的地點")
-        val myPlaces = places.filter { it.label != null && !it.isCurrentLocation }
-        Section {
-            myPlaces.forEach { place ->
-                Row(
-                    Modifier.fillMaxWidth().clickable(role = Role.Button) { onEditPlace(place) }.padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(place.displayName, color = Palette.Ink, fontSize = 17.sp)
-                        Text(place.address ?: place.name, color = Palette.Ink2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            SectionTitle("我的地點")
+            val myPlaces = places.filter { it.label != null && !it.isCurrentLocation }
+            Section {
+                myPlaces.forEach { place ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable(role = Role.Button) { onEditPlace(place) }.padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(place.displayName, color = Palette.Ink, fontSize = 17.sp)
+                            Text(place.address ?: place.name, color = Palette.Ink2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text("›", color = Palette.Ink2, fontSize = 20.sp)
                     }
-                    Text("›", color = Palette.Ink2, fontSize = 20.sp)
+                    HorizontalDivider(color = Palette.Divider)
                 }
-                HorizontalDivider(color = Palette.Divider)
+                Text(
+                    "＋ 新增住家、公司等地點",
+                    color = Accent,
+                    fontSize = 16.sp,
+                    modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onAddPlace).padding(vertical = 10.dp),
+                )
             }
             Text(
-                "＋ 新增住家、公司等地點",
-                color = Accent,
-                fontSize = 16.sp,
-                modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onAddPlace).padding(vertical = 10.dp),
+                "用在常用路線的起終點、地點的降雨提醒，以及分享足跡時要藏起來的範圍。",
+                color = Palette.Ink2,
+                fontSize = 13.sp,
             )
-        }
-        Text(
-            "用在常用路線的起終點、地點的降雨提醒，以及分享足跡時要藏起來的範圍。",
-            color = Palette.Ink2,
-            fontSize = 13.sp,
-        )
-        Text(
-            "重新設定交通方式與上下班時間 ›",
-            color = Accent,
-            fontSize = 15.sp,
-            modifier = Modifier.clickable(role = Role.Button, onClick = onRunSetup).padding(horizontal = 4.dp, vertical = 4.dp),
-        )
+            Text(
+                "重新設定交通方式與上下班時間 ›",
+                color = Accent,
+                fontSize = 15.sp,
+                modifier = Modifier.clickable(role = Role.Button, onClick = onRunSetup).padding(horizontal = 4.dp, vertical = 4.dp),
+            )
 
-        SectionTitle("分享足跡的隱私區")
-        Section {
-            ChoiceRow("隱藏半徑", SharePrivacy.RADIUS_OPTIONS, privacyRadius, { if (it >= 1000) "${it / 1000} 公里" else "$it 公尺" }) {
-                privacyRadius = it
-                settings.sharePrivacyRadiusM = it
-            }
-            places.filter { it.label != null && !it.isCurrentLocation }.forEach { place ->
-                HorizontalDivider(color = Palette.Divider)
-                ToggleRow(place.displayName, place.address ?: place.name, place.id !in privacyExcluded) { on ->
-                    privacyExcluded = if (on) privacyExcluded - place.id else privacyExcluded + place.id
-                    settings.sharePrivacyExcluded = privacyExcluded
+            SectionTitle("分享足跡的隱私區")
+            Section {
+                ChoiceRow("隱藏半徑", SharePrivacy.RADIUS_OPTIONS, privacyRadius, { if (it >= 1000) "${it / 1000} 公里" else "$it 公尺" }) {
+                    privacyRadius = it
+                    settings.sharePrivacyRadiusM = it
                 }
-            }
-        }
-        Text(
-            "分享足跡時，這些地點周圍的路線不會出現在圖上，起點與終點也會再多藏 ${SharePrivacy.MIN_TRIM_M}–${SharePrivacy.MAX_TRIM_M} 公尺（每趟不同）。" +
-                "手機裡的足跡不受影響。",
-            color = Palette.Ink2,
-            fontSize = 13.sp,
-        )
-
-        SectionTitle("足跡")
-        Section {
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("背景記錄", color = Palette.Ink, fontSize = 17.sp)
-                    Text(
-                        if (backgroundOk) "電池不限制，關掉螢幕也會持續記錄" else "電池最佳化開著，關螢幕後系統可能停掉定位；建議改成「不限制」",
-                        color = Palette.Ink2,
-                        fontSize = 13.sp,
-                    )
-                }
-                if (!backgroundOk) {
-                    TextButton(onClick = { BackgroundPower.openSettings(context) }) {
-                        Text("去設定", color = Accent, fontSize = 16.sp)
+                places.filter { it.label != null && !it.isCurrentLocation }.forEach { place ->
+                    HorizontalDivider(color = Palette.Divider)
+                    ToggleRow(place.displayName, place.address ?: place.name, place.id !in privacyExcluded) { on ->
+                        privacyExcluded = if (on) privacyExcluded - place.id else privacyExcluded + place.id
+                        settings.sharePrivacyExcluded = privacyExcluded
                     }
                 }
             }
-            HorizontalDivider(color = Palette.Divider)
-            ToggleRow(
-                "移動時自動繼續",
-                when {
-                    !autoResume -> "停下來太久會自動結束（只記錄足跡 1 小時、提醒測速 20 分鐘），暫停後要手動按繼續"
-                    !activityAllowed -> "需要允許「體能活動」權限才能偵測開始移動；目前仍照舊停太久自動結束"
-                    else -> "停下來超過 5 分鐘自動暫停，暫停不限時間；開始走路、騎車或坐車時自動繼續"
-                },
-                autoResume,
-            ) {
-                autoResume = it
-                settings.autoResume = it
-                if (it && !activityAllowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    settings.askedActivityPermission = true
-                    activityLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+            Text(
+                "分享足跡時，這些地點周圍的路線不會出現在圖上，起點與終點也會再多藏 ${SharePrivacy.MIN_TRIM_M}–${SharePrivacy.MAX_TRIM_M} 公尺（每趟不同）。" +
+                    "手機裡的足跡不受影響。",
+                color = Palette.Ink2,
+                fontSize = 13.sp,
+            )
+
+            SectionTitle("足跡")
+            Section {
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("背景記錄", color = Palette.Ink, fontSize = 17.sp)
+                        Text(
+                            if (backgroundOk) "電池不限制，關掉螢幕也會持續記錄" else "電池最佳化開著，關螢幕後系統可能停掉定位；建議改成「不限制」",
+                            color = Palette.Ink2,
+                            fontSize = 13.sp,
+                        )
+                    }
+                    if (!backgroundOk) {
+                        TextButton(onClick = { BackgroundPower.openSettings(context) }) {
+                            Text("去設定", color = Accent, fontSize = 16.sp)
+                        }
+                    }
+                }
+                HorizontalDivider(color = Palette.Divider)
+                ToggleRow(
+                    "移動時自動繼續",
+                    when {
+                        !autoResume -> "停下來太久會自動結束（只記錄足跡 1 小時、提醒測速 20 分鐘），暫停後要手動按繼續"
+                        !activityAllowed -> "需要允許「體能活動」權限才能偵測開始移動；目前仍照舊停太久自動結束"
+                        else -> "停下來超過 5 分鐘自動暫停，暫停不限時間；開始走路、騎車或坐車時自動繼續"
+                    },
+                    autoResume,
+                ) {
+                    autoResume = it
+                    settings.autoResume = it
+                    if (it && !activityAllowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        settings.askedActivityPermission = true
+                        activityLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+                    }
+                }
+                HorizontalDivider(color = Palette.Divider)
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("足跡佔用空間", color = Palette.Ink, fontSize = 17.sp)
+                        Text(
+                            journeyBytes?.let { "%.1f MB（含照片）".format(Locale.US, it / 1_048_576.0) } ?: "計算中…",
+                            color = Palette.Ink2,
+                            fontSize = 14.sp,
+                        )
+                    }
+                    TextButton(onClick = { confirmClearJourneys = true }, enabled = (journeyBytes ?: 0L) > 0L) {
+                        Text("全部清除", color = Palette.Danger, fontSize = 16.sp)
+                    }
                 }
             }
-            HorizontalDivider(color = Palette.Divider)
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("足跡佔用空間", color = Palette.Ink, fontSize = 17.sp)
-                    Text(
-                        journeyBytes?.let { "%.1f MB（含照片）".format(Locale.US, it / 1_048_576.0) } ?: "計算中…",
-                        color = Palette.Ink2,
-                        fontSize = 14.sp,
-                    )
-                }
-                TextButton(onClick = { confirmClearJourneys = true }, enabled = (journeyBytes ?: 0L) > 0L) {
-                    Text("全部清除", color = Palette.Danger, fontSize = 16.sp)
+
+            SectionTitle("進階")
+            Section {
+                ChoiceRow("沿路天氣取樣間距（公里）", RoutePlanner.STEP_OPTIONS, routeStep, { it.toString() }) {
+                    routeStep = it
+                    settings.routeStepKm = it
                 }
             }
+            Text(
+                "沿路線每隔幾公里查一次天氣。間距越小越細，但沿路清單越長；一條路線最多查 ${RoutePlanner.MAX_POINTS} 個點，路線很長時間距會自動放大。",
+                color = Palette.Ink2,
+                fontSize = 13.sp,
+            )
         }
 
-        SectionTitle("進階")
-        Section {
-            ChoiceRow("沿路天氣取樣間距（公里）", RoutePlanner.STEP_OPTIONS, routeStep, { it.toString() }) {
-                routeStep = it
-                settings.routeStepKm = it
-            }
-        }
         Text(
-            "沿路線每隔幾公里查一次天氣。間距越小越細，但沿路清單越長；一條路線最多查 ${RoutePlanner.MAX_POINTS} 個點，路線很長時間距會自動放大。",
-            color = Palette.Ink2,
-            fontSize = 13.sp,
+            if (scope == SettingsScope.WEATHER) "出門與足跡的設定 ›" else "天氣與通知量的設定 ›",
+            color = Accent,
+            fontSize = 15.sp,
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .clickable(role = Role.Button) {
+                    onSwitchScope(if (scope == SettingsScope.WEATHER) SettingsScope.OUTING else SettingsScope.WEATHER)
+                }
+                .padding(horizontal = 4.dp, vertical = 12.dp),
         )
-
-        SectionTitle("桌面小工具")
-        Section {
-            Text("在桌面空白處長按 → 小工具 → 找到「一路晴」，拖曳到桌面即可。", color = Palette.Ink, fontSize = 15.sp)
-            Text("可調整成小、中、大三種尺寸：中型顯示逐時預報，大型再加上每日預報。", color = Palette.Ink2, fontSize = 14.sp)
-            TextButton(onClick = { WeatherSyncWorker.runNow(context) }) {
-                Text("立即更新小工具", color = Palette.Primary, fontSize = 16.sp)
-            }
-        }
 
         val version = remember {
             runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
@@ -446,7 +515,7 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmClearJourneys = false
-                    scope.launch { journeyStore.clearAll() }
+                    coroutineScope.launch { journeyStore.clearAll() }
                 }) { Text("清除", color = Palette.Danger) }
             },
             dismissButton = { TextButton(onClick = { confirmClearJourneys = false }) { Text("取消", color = Accent) } },
