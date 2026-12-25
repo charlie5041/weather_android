@@ -37,6 +37,12 @@ jobs:
           java-version: 17
 
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          # robolectric-m2：Robolectric 下載的 Android 執行環境（見 app/build.gradle.kts），一起快取
+          gradle-home-cache-includes: |
+            caches
+            notifications
+            robolectric-m2
 
       - name: 設定簽章金鑰
         env:
@@ -71,11 +77,21 @@ jobs:
           TDX_CLIENT_SECRET: ${{ secrets.TDX_CLIENT_SECRET }}
         run: |
           chmod +x gradlew
-          if [ "$BUILD_APK" != true ]; then
-            ./gradlew testDebugUnitTest --stacktrace
-            exit 0
+          TASKS=(testDebugUnitTest)
+          if [ "$BUILD_APK" = true ]; then TASKS+=(assembleRelease); fi
+          # 只有 Robolectric 下載 Android 執行環境失敗（限流、斷線）時才重跑一次；
+          # 真正的測試失敗不重跑，照樣讓建置失敗。
+          if ! ./gradlew "${TASKS[@]}" --stacktrace; then
+            if grep -rqs "MavenArtifactFetcher" app/build/test-results/; then
+              echo "::warning::Robolectric 下載 Android 執行環境失敗，60 秒後重跑一次"
+              sleep 60
+              ./gradlew "${TASKS[@]}" --stacktrace --rerun-tasks
+            else
+              exit 1
+            fi
           fi
-          ./gradlew testDebugUnitTest assembleRelease --stacktrace
+          du -sh "$HOME/.gradle/robolectric-m2" 2>/dev/null || echo "::warning::沒有找到 robolectric-m2，快取設定可能沒生效"
+          [ "$BUILD_APK" = true ] || exit 0
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/MyWeather-1.0.${VERSION_CODE}.apk"
 
