@@ -40,6 +40,30 @@ class TrackReplayTest {
     }
 
     @Test
+    fun slowHikeAndTrafficKeepRealPace() {
+        // 爬山：每 5 分鐘走 0.001 度（約 110 公尺，時速 1.3 公里）；塞車：1 分鐘 0.0005 度（約 3.3 公里/時）
+        val hike = (0..12).map { pt(it * 300L, 25.0 + it * 0.001) }
+        val r = TrackReplay.of(hike)!!
+        assertEquals(3_600_000.0, r.axisMs, 1.0)
+        val crawl = TrackReplay.of(listOf(pt(0, 25.0), pt(60, 25.0005), pt(120, 25.001)))!!
+        assertEquals(120_000.0, crawl.axisMs, 1.0)
+    }
+
+    @Test
+    fun shortWaitAtLightIsKept() {
+        // 紅燈 50 秒沒動：不到一分鐘，照實際時間
+        val r = TrackReplay.of(listOf(pt(0, 25.0), pt(60, 25.005), pt(110, 25.005), pt(170, 25.01)))!!
+        assertEquals(170_000.0, r.axisMs, 1.0)
+    }
+
+    @Test
+    fun driftWhileStoppedStillCountsAsStop() {
+        // 停 30 分鐘、GPS 飄了約 30 公尺：仍算停留，約 20 秒 + 27 秒
+        val r = TrackReplay.of(listOf(pt(0, 25.0), pt(60, 25.005), pt(1860, 25.00527), pt(1920, 25.01)))!!
+        assertTrue(r.axisMs < 60_000.0 + 60_000.0 + 60_000.0)
+    }
+
+    @Test
     fun fasterSegmentPlaysFaster() {
         // 前 1.1 公里花 4 分鐘、後 1.1 公里花 1 分鐘：播到一半時還在前段
         val r = TrackReplay.of(listOf(pt(0, 25.0), pt(240, 25.01), pt(300, 25.02)))!!

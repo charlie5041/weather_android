@@ -3,8 +3,9 @@ package com.charlie.weather.data
 /**
  * 足跡動態回放的時間軸：把軌跡從起點播到終點。
  *
- * - 有可信的時間時照實際快慢播：騎得快的路段跑得快，停紅燈、休息、暫停則縮短，
- *   不然一趟中途吃飯一小時的行程，回放會有一大段畫面不動。
+ * - 有可信的時間時照實際快慢播：騎得快的路段跑得快，步行、爬山、塞車慢行也照實際速度。
+ * - 幾乎沒有移動的停留（休息、吃飯、暫停）才縮短，不然一趟中途吃飯一小時的行程，
+ *   回放會有一大段畫面不動。
  * - 沒有可信的時間（例如 GPX 時間全部一樣或倒退）時改成等速，依距離播。
  */
 class TrackReplay private constructor(
@@ -61,11 +62,19 @@ class TrackReplay private constructor(
         points.subList(0, frame.index + 1).map { it.position } + frame.position
 
     companion object {
-        /** 停留時間最多算這麼久（毫秒）：紅燈、休息、暫停都縮成這樣 */
+        /** 停留時間最多算這麼久（毫秒）：休息、吃飯、暫停都縮成這樣 */
         const val MAX_STOP_MS = 20_000.0
 
-        /** 比這個時速慢的路段視為停留，只算以這個時速走完需要的時間 */
-        const val MIN_KMH = 4.0
+        /**
+         * 停留的判斷：超過 [STOP_MIN_MS] 且換算時速低於 [STOP_KMH]。
+         * 陡坡步行的水平時速也有 1.5–3 公里，所以門檻壓在 1 公里/時，不會把爬山當成停留；
+         * 一分鐘內的停等（紅燈）照實際時間。
+         */
+        const val STOP_KMH = 1.0
+        const val STOP_MIN_MS = 60_000.0
+
+        /** 停留期間 GPS 飄移的距離，縮短後以步行速度補回這段時間 */
+        const val DRIFT_KMH = 4.0
 
         /** 等速播時假想的時速 */
         const val UNTIMED_KMH = 30.0
@@ -86,11 +95,11 @@ class TrackReplay private constructor(
             val axis = DoubleArray(points.size)
             for (i in 1 until points.size) {
                 val km = cumKm[i] - cumKm[i - 1]
-                val atMinSpeed = km / MIN_KMH * 3_600_000.0
                 val step = if (timed) {
                     val dt = (points[i].time - points[i - 1].time).toDouble()
-                    // 慢於最低時速的部分算停留，縮短到 MAX_STOP_MS
-                    minOf(dt, atMinSpeed + MAX_STOP_MS)
+                    val kmh = if (dt > 0) km / (dt / 3_600_000.0) else Double.MAX_VALUE
+                    // 幾乎沒有移動才算停留，縮短到 MAX_STOP_MS（加上飄移距離以步行速度走完的時間）
+                    if (dt > STOP_MIN_MS && kmh < STOP_KMH) minOf(dt, MAX_STOP_MS + km / DRIFT_KMH * 3_600_000.0) else dt
                 } else {
                     km / UNTIMED_KMH * 3_600_000.0
                 }
