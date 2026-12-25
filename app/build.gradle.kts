@@ -74,6 +74,19 @@ android {
             all {
                 // Roborazzi：執行單元測試時輸出畫面截圖
                 it.systemProperty("roborazzi.test.record", "true")
+                // Robolectric 執行時會另外從 Maven Central 下載約百 MB 的 Android 執行環境，
+                // 預設放在 ~/.m2，CI 的 Gradle 快取不包含它，每次建置都重抓，常被限流或斷線。
+                // 改放到 Gradle 使用者目錄的 caches 下，CI 的 setup-gradle 預設就會一起快取。
+                // 不改 setup-gradle 的設定，是因為改設定會換掉快取鍵，等於整份 Gradle 快取重抓。
+                it.systemProperty(
+                    "maven.repo.local",
+                    gradle.gradleUserHomeDir.resolve("caches/robolectric-m2").absolutePath,
+                )
+                // 從 Google 的 Maven Central 鏡像下載，避開 Maven Central 對 CI 的限流（429）
+                it.systemProperty(
+                    "robolectric.dependency.repo.url",
+                    "https://maven-central.storage-download.googleapis.com/maven2",
+                )
             }
         }
     }
