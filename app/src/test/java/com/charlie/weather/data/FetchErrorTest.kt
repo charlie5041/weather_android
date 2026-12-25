@@ -15,6 +15,23 @@ class FetchErrorTest {
         assertTrue(msg, !msg.contains("網路"))
     }
 
+    @Test fun minutelyLimitSaysWaitAMinute() {
+        val msg = fetchErrorMessage(HttpStatusException(429, "Minutely API request limit exceeded. Please try again in one minute."), "沿路天氣")
+        assertTrue(msg, msg.contains("這一分鐘"))
+        assertTrue(msg, !msg.contains("今天"))
+    }
+
+    @Test fun hourlyLimit() {
+        val msg = fetchErrorMessage(HttpStatusException(429, "Hourly API request limit exceeded. Please try again in the next hour."), "沿路天氣")
+        assertTrue(msg, msg.contains("這一小時"))
+    }
+
+    @Test fun unknown429ShowsReason() {
+        val msg = fetchErrorMessage(HttpStatusException(429), "沿路天氣")
+        assertTrue(msg, msg.contains("錯誤 429"))
+        assertTrue(msg, !msg.contains("今天"))
+    }
+
     @Test fun badRequestShowsServiceReason() {
         val msg = fetchErrorMessage(HttpStatusException(400, "Parameter 'forecast_days' must be between 0 and 16"), "沿路天氣")
         assertEquals("天氣服務不接受這次查詢（錯誤 400：Parameter 'forecast_days' must be between 0 and 16）", msg)

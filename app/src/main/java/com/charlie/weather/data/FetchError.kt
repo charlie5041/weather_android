@@ -31,8 +31,7 @@ fun fetchErrorMessage(e: Throwable, what: String): String {
     )
     val root = chain.firstOrNull { t -> known.any { it.isInstance(t) } } ?: chain.last()
     return when {
-        root is HttpStatusException && root.code == 429 ->
-            "天氣服務今天的免費查詢次數用完了，無法取得$what。通常隔天會恢復"
+        root is HttpStatusException && root.code == 429 -> quotaMessage(root.reason, what)
         root is HttpStatusException && root.code in 400..499 ->
             "天氣服務不接受這次查詢（錯誤 ${root.code}${root.reason?.let { "：$it" } ?: ""}）"
         root is HttpStatusException ->
@@ -49,5 +48,26 @@ fun fetchErrorMessage(e: Throwable, what: String): String {
             "無法取得$what（${root.message ?: root.javaClass.simpleName}）"
         else ->
             "無法取得$what，App 出錯了（${root.javaClass.simpleName}${root.message?.let { "：$it" } ?: ""}）"
+    }
+}
+
+/**
+ * Open-Meteo 免費版有每分鐘 600、每小時 5,000、每天 10,000 次的上限，依 IP 計算；
+ * 429 的 reason 會寫是哪一種（例如 "Minutely API request limit exceeded"）。
+ * 不要一律說「今天用完」：每分鐘的上限等一下就好。手機網路常是很多人共用一個 IP，別人也會用掉額度。
+ */
+internal fun quotaMessage(reason: String?, what: String): String {
+    val r = reason.orEmpty().lowercase()
+    return when {
+        "minutely" in r || "minute" in r ->
+            "天氣服務這一分鐘的查詢次數用完了，無法取得$what。等一分鐘再按重試"
+        "hourly" in r || "hour" in r ->
+            "天氣服務這一小時的免費查詢次數用完了，無法取得$what。晚一點再試，或換 Wi-Fi／行動網路試試"
+        "daily" in r || "tomorrow" in r ->
+            "天氣服務今天的免費查詢次數用完了，無法取得$what。可換 Wi-Fi／行動網路試試，否則隔天會恢復"
+        "monthly" in r ->
+            "天氣服務這個月的免費查詢次數用完了，無法取得$what"
+        else ->
+            "天氣服務暫時限制查詢次數（錯誤 429${reason?.let { "：$it" } ?: ""}），無法取得$what。等一下再按重試"
     }
 }
