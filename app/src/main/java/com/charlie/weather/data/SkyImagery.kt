@@ -12,6 +12,7 @@ import java.net.URL
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
+import java.util.Locale
 
 /**
  * 中央氣象署「雷達整合回波圖-臺灣(鄰近地區)_無地形」（O-A0058-003）。
@@ -62,6 +63,37 @@ object CwaSatelliteImage {
 }
 
 /**
+ * 氣象署網站上的過去時段圖片（開放資料只有最新一張），做動畫用。
+ * 檔名依時間（台灣時間）決定，每 10 分鐘一張，網站保留一兩天：
+ * - 雷達：CV1_TW_1000_yyyyMMddHHmm.png，和 O-A0058-003 同範圍、1000px（約 190KB）
+ * - 衛星：LCC_IR1_CR_1000/LCC_IR1_CR_1000-yyyy-MM-dd-HH-mm.jpg，東亞紅外線彩色 1000px（約 390KB）
+ * 最新一張的時間以開放資料說明檔的時間為準，不用下載網站上 1.7MB 的清單。
+ */
+object CwaWebFrames {
+    private const val BASE = "https://www.cwa.gov.tw/Data"
+
+    /** 雷達：過去 2 小時、每 10 分鐘，共 13 張（約 2.5MB） */
+    const val RADAR_FRAMES = 13
+    const val RADAR_STEP_MINUTES = 10L
+
+    /** 衛星：過去 2 小時、每 20 分鐘，共 7 張（約 2.7MB）；雲移動得慢，20 分鐘一張就看得出來 */
+    const val SATELLITE_FRAMES = 7
+    const val SATELLITE_STEP_MINUTES = 20L
+
+    fun radarUrl(time: LocalDateTime): String =
+        "$BASE/radar/CV1_TW_1000_%04d%02d%02d%02d%02d.png".format(Locale.US, time.year, time.monthValue, time.dayOfMonth, time.hour, time.minute)
+
+    fun satelliteUrl(time: LocalDateTime): String =
+        "$BASE/satellite/LCC_IR1_CR_1000/LCC_IR1_CR_1000-%04d-%02d-%02d-%02d-%02d.jpg".format(Locale.US, time.year, time.monthValue, time.dayOfMonth, time.hour, time.minute)
+
+    /** 從最新一張往回推的時間，舊的在前。 */
+    fun frameTimes(latest: LocalDateTime, count: Int, stepMinutes: Long): List<LocalDateTime> {
+        val base = latest.withSecond(0).withNano(0).let { it.minusMinutes((it.minute % 10).toLong()) }
+        return (count - 1 downTo 0).map { base.minusMinutes(it * stepMinutes) }
+    }
+}
+
+/**
  * RainViewer 全球雷達回波（台灣以外的地點使用）。
  * 免費版限個人與教育用途、最大縮放 7、只有過去 2 小時（每 10 分鐘一張）、只剩色系 2，
  * 每個 IP 每分鐘 100 次請求，且一定要註明來源並連到 rainviewer.com。
@@ -92,7 +124,7 @@ object RainViewer {
     fun tileUrl(host: String, frame: Frame, tile: MapTile): String =
         "$host${frame.path}/256/${tile.zoom}/${tile.x}/${tile.y}/2/1_1.png"
 
-    /** 雷達涵蓋範圍圖磚：有雷達的地方不透明。 */
+    /** 雷達涵蓋範圍圖磚：沒有雷達的地方是不透明的黑色，有雷達的地方透明。 */
     fun coverageUrl(host: String, tile: MapTile): String =
         "$host/v2/coverage/0/256/${tile.zoom}/${tile.x}/${tile.y}/0/0_0.png"
 }
@@ -109,7 +141,22 @@ class SkyImageryCache(cacheDir: File) {
 
     suspend fun cwaRadar(): Image? = cwaImage(CwaRadarImage.IMAGE, CwaRadarImage.META, CwaRadarImage::parseTime)
 
-    suspend fun cwaSatellite(): Image? = cwaImage(CwaSatelliteImage.IMAGE, CwaSatelliteImage.META, CwaSatelliteImage::parseTime)
+    /**
+     * 衛星雲圖：用網站上和動畫同一種投影的 1000px 圖（開始播放時畫面不會跳），
+     * 網站抓不到時退回開放資料的圖。
+     */
+    suspend fun cwaSatellite(): Image? {
+        val open = cwaImage(CwaSatelliteImage.IMAGE, CwaSatelliteImage.META, CwaSatelliteImage::parseTime) ?: return null
+        val time = open.time ?: return open
+        return cwaFrame(CwaWebFrames.satelliteUrl(time))?.let { Image(it, time) } ?: open
+    }
+
+    /** 網站上某個時間的圖；檔名含時間，抓過就不再抓；沒有這張（404）時為 null。 */
+    suspend fun cwaFrame(url: String): File? {
+        val key = "cwa_" + url.substringAfterLast('/')
+        bytes(key, url, Long.MAX_VALUE) ?: return null
+        return File(dir, key)
+    }
 
     private suspend fun cwaImage(image: String, meta: String, parseTime: (String) -> LocalDateTime?): Image? {
         val time = bytes(meta.replace('/', '_'), "${CwaRepository.BASE_URL}/$meta", CWA_TTL)
@@ -129,10 +176,10 @@ class SkyImageryCache(cacheDir: File) {
     suspend fun rainViewerCoverage(frames: RainViewer.Frames, tile: MapTile): ByteArray? =
         bytes("rvcov_${tile.zoom}_${tile.x}_${tile.y}.png", RainViewer.coverageUrl(frames.host, tile), COVERAGE_TTL)
 
-    /** 舊的 RainViewer 圖磚（超過 3 小時）刪掉，免得快取一直變大。 */
+    /** 動畫用的舊圖（RainViewer 圖磚、氣象署網站圖，超過 3 小時）刪掉，免得快取一直變大。 */
     fun prune() {
         val cutoff = System.currentTimeMillis() - 3 * 60 * 60_000L
-        dir.listFiles()?.filter { it.name.startsWith("rv_") && it.lastModified() < cutoff }?.forEach { it.delete() }
+        dir.listFiles()?.filter { (it.name.startsWith("rv_") || it.name.startsWith("cwa_")) && it.lastModified() < cutoff }?.forEach { it.delete() }
     }
 
     private suspend fun bytes(key: String, url: String, ttl: Long): ByteArray? = withContext(Dispatchers.IO) {
