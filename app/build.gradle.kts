@@ -82,6 +82,11 @@ android {
                     "maven.repo.local",
                     gradle.gradleUserHomeDir.resolve("caches/robolectric-m2").absolutePath,
                 )
+                // 從 Google 的 Maven Central 鏡像下載，避開 Maven Central 對 CI 的限流（429）
+                it.systemProperty(
+                    "robolectric.dependency.repo.url",
+                    "https://maven-central.storage-download.googleapis.com/maven2",
+                )
             }
         }
     }
