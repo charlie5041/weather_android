@@ -21,6 +21,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.material.icons.filled.PlayArrow
+import com.charlie.weather.data.MaintenanceStatus
+import com.charlie.weather.data.ParkingSpot
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import com.charlie.weather.data.TrackReplay
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.geometry.Rect
@@ -206,6 +210,14 @@ fun FootprintsScreen(
     onImportGpx: (Uri) -> Unit = {},
     /** 正在匯入 */
     importing: Boolean = false,
+    /** 保養項目（最該保養的在前） */
+    maintenance: List<MaintenanceStatus> = emptyList(),
+    onOpenMaintenance: () -> Unit = {},
+    /** 最近一趟足跡的終點；沒有或關掉時為 null */
+    parking: ParkingSpot? = null,
+    parkingAddress: String? = null,
+    onNavigateParking: (ParkingSpot) -> Unit = {},
+    onDismissParking: (ParkingSpot) -> Unit = {},
     today: LocalDate = LocalDate.now(),
     zone: ZoneId = ZoneId.systemDefault(),
 ) {
@@ -257,6 +269,25 @@ fun FootprintsScreen(
                 }
             }
             return@LazyColumn
+        }
+        item(key = "year") {
+            val stats = remember(journeys, today, zone) { yearStats(journeys, today, zone) }
+            YearStatsCard(stats)
+        }
+        item(key = "garage") {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                MaintenanceCard(maintenance, onOpenMaintenance, Modifier.weight(1f).fillMaxHeight())
+                parking?.let { spot ->
+                    ParkingCard(
+                        spot,
+                        parkingAddress,
+                        onNavigate = { onNavigateParking(spot) },
+                        onDismiss = { onDismissParking(spot) },
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        zone = zone,
+                    )
+                }
+            }
         }
         val thisMonth = groups[YearMonth.from(today)].orEmpty()
         item {

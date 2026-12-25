@@ -105,6 +105,7 @@ import com.charlie.weather.data.MapViewport
 import com.charlie.weather.data.RainLevel
 import com.charlie.weather.data.RainNowcast
 import com.charlie.weather.data.RouteReminder
+import com.charlie.weather.data.RideComfort
 import com.charlie.weather.data.RouteHazard
 import com.charlie.weather.data.WebMercator
 import com.charlie.weather.data.RouteData
@@ -630,7 +631,9 @@ fun RouteResult(
             )
             Spacer(Modifier.height(14.dp))
             RainTimeline(forecast)
-            RouteHazards(forecast.hazards, Modifier.padding(top = 4.dp))
+            val feel = remember(forecast) { RideComfort.feel(forecast) }
+            feel?.let { RidingFeelPanel(it, Modifier.padding(top = 6.dp)) }
+            RouteHazards(forecast.hazards.withoutColdWhen(feel), Modifier.padding(top = 4.dp))
             // 不是今天出發時標出日期，免得只看時間誤會
             val day = forecast.departure.toLocalDate()
             val date = if (day == LocalDate.now()) "" else "${day.monthValue}/${day.dayOfMonth}（${weekdayLabel(day.dayOfWeek).takeLast(1)}）出發 · "
@@ -1029,6 +1032,8 @@ internal fun hazardLine(hazard: RouteHazard): Pair<String, String> = when (hazar
     } + if (hazard.mobile > 0) "（${hazard.mobile} 處是 2 小時內回報的移動式）" else ""
     RouteHazard.CamerasUnavailable -> "📷" to "測速照相資料暫時無法下載，稍後再查一次"
     RouteHazard.NoCameras -> "📷" to "沿路沒有固定式測速照相"
+    is RouteHazard.WetRoad -> "💧" to "${stopWhere(hazard.stop)}一帶剛下過雨（前 3 小時約 ${"%.1f".format(Locale.US, hazard.mm)} mm），" +
+        "路面可能還濕，橋面、白線、人孔蓋小心打滑"
     is RouteHazard.Wind -> "💨" to "${stopWhere(hazard.stop)}一帶陣風 ${windText(hazard.gustKmh)}，注意側風"
     is RouteHazard.Sunset -> "🌇" to "${clock(hazard.time)} 日落，${stopWhere(hazard.stop)}之後天黑"
     is RouteHazard.Cold -> "🥶" to if (hazard.riding) {
@@ -1049,7 +1054,7 @@ internal fun RouteHazards(hazards: List<RouteHazard>, modifier: Modifier = Modif
             val (_, text) = hazardLine(hazard)
             Row {
                 // App 內不用 emoji 當圖示：特報、測速用橘點，其他用灰點；通知與車機仍用 hazardLine 的符號
-                val dot = if (hazard is RouteHazard.Alert || hazard is RouteHazard.Cameras) Palette.Camera else Palette.Ink3
+                val dot = if (hazard is RouteHazard.Alert || hazard is RouteHazard.Cameras || hazard is RouteHazard.WetRoad) Palette.Camera else Palette.Ink3
                 Box(Modifier.width(18.dp).height(19.dp), contentAlignment = Alignment.CenterStart) {
                     Box(Modifier.size(6.dp).clip(CircleShape).background(dot))
                 }

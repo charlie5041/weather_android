@@ -11,6 +11,11 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import com.charlie.weather.data.AppSettings
+import com.charlie.weather.data.AddressGeocoder
+import com.charlie.weather.data.LatLon
+import com.charlie.weather.data.Maintenance
+import com.charlie.weather.data.MaintenanceItem
+import com.charlie.weather.data.Parking
 import com.charlie.weather.data.BackgroundPower
 import com.charlie.weather.data.Track
 import androidx.compose.material3.AlertDialog
@@ -263,6 +268,26 @@ fun WeatherApp(
         pendingDelete = null
     }
     val commutePlaces = remember(cities) { Commute.homeAndWork(cities) }
+    // 足跡頁上方：保養提醒（足跡里程自動累計）與停車位置（最近一趟足跡的終點）
+    var maintenanceItems by remember { mutableStateOf(Maintenance.fromJson(AppSettings(context).maintenanceJson)) }
+    fun saveMaintenance(items: List<MaintenanceItem>) {
+        maintenanceItems = items
+        AppSettings(context).maintenanceJson = Maintenance.toJson(items)
+    }
+    LaunchedEffect(journeysVersion) { maintenanceItems = Maintenance.fromJson(AppSettings(context).maintenanceJson) }
+    val maintenance = remember(maintenanceItems, journeys) { Maintenance.statuses(maintenanceItems, journeys) }
+    var showMaintenance by remember { mutableStateOf(false) }
+    var dismissedParking by remember { mutableStateOf(AppSettings(context).dismissedParkingJourney) }
+    val parking = remember(journeys, cities, dismissedParking) {
+        val homes = cities.filter { it.label == Commute.HOME }.map { LatLon(it.latitude, it.longitude) }
+        Parking.spot(journeys, homes, dismissedParking)
+    }
+    var parkingAddress by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(parking?.journeyId) {
+        parkingAddress = null
+        val spot = parking ?: return@LaunchedEffect
+        parkingAddress = AddressGeocoder(context).reverse(spot.position.latitude, spot.position.longitude)?.address
+    }
     val privacyRadiusM = remember(settingsVersion) { AppSettings(context).sharePrivacyRadiusM }
     // 常用路線用到、但已經從「我的地點」刪掉的住家、公司也照樣藏起來，免得清單空了隱私區就沒了
     val missingPlaces = remember(cities, favorites) { MyPlaces.missingFromRoutes(cities, favorites) }
@@ -404,6 +429,15 @@ fun WeatherApp(
                             }
                         },
                         importing = importingGpx,
+                        maintenance = maintenance,
+                        onOpenMaintenance = { showMaintenance = true },
+                        parking = parking,
+                        parkingAddress = parkingAddress,
+                        onNavigateParking = { spot -> openMapsUri(context, Parking.navigationUri(spot)) },
+                        onDismissParking = { spot ->
+                            dismissedParking = spot.journeyId
+                            AppSettings(context).dismissedParkingJourney = spot.journeyId
+                        },
                     )
                 }
                 Column(Modifier.align(Alignment.BottomCenter)) {
@@ -696,6 +730,15 @@ fun WeatherApp(
                         }) { Text("去設定", color = Accent) }
                     },
                     dismissButton = { TextButton(onClick = { showBatteryPrompt = false }) { Text("之後再說", color = Palette.Ink2) } },
+                )
+            }
+            if (showMaintenance) {
+                MaintenanceDialog(
+                    statuses = maintenance,
+                    onReset = { item -> saveMaintenance(maintenanceItems.map { if (it.id == item.id) Maintenance.reset(it) else it }) },
+                    onDelete = { item -> saveMaintenance(maintenanceItems.filterNot { it.id == item.id }) },
+                    onAdd = { name, interval, start -> saveMaintenance(maintenanceItems + Maintenance.create(name, interval, start)) },
+                    onDismiss = { showMaintenance = false },
                 )
             }
             savedJourney?.let { j ->

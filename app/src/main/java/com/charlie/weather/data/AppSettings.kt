@@ -6,6 +6,29 @@ import android.content.Context
 class AppSettings(context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
+    init {
+        // 沿路的騎乘體感在背景通知、車機也會算，讀一次設定就同步
+        RideComfort.scooterKmh = scooterKmh
+    }
+
+    /** 機車平常的時速（km/h），算騎乘體感的風寒用 */
+    var scooterKmh: Int
+        get() = prefs.getInt("scooter_kmh", RideComfort.DEFAULT_SCOOTER_KMH)
+        set(value) {
+            prefs.edit().putInt("scooter_kmh", value).apply()
+            RideComfort.scooterKmh = value
+        }
+
+    /** 保養提醒項目（JSON，見 [Maintenance]） */
+    var maintenanceJson: String?
+        get() = prefs.getString("maintenance_items", null)
+        set(value) = prefs.edit().putString("maintenance_items", value).apply()
+
+    /** 足跡頁「停車位置」按了關閉的那一趟足跡 id（下一趟結束後會再出現） */
+    var dismissedParkingJourney: String?
+        get() = prefs.getString("dismissed_parking_journey", null)
+        set(value) = prefs.edit().putString("dismissed_parking_journey", value).apply()
+
     var rainAlerts: Boolean
         get() = prefs.getBoolean("rain_alerts", NotificationPreset.DEFAULT.toggles.rain)
         set(value) = prefs.edit().putBoolean("rain_alerts", value).apply()

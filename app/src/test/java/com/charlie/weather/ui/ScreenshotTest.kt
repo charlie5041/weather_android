@@ -114,7 +114,7 @@ class ScreenshotTest {
     }
 
     @Test
-    @Config(qualifiers = "w400dp-h1300dp-xhdpi")
+    @Config(qualifiers = "w400dp-h1500dp-xhdpi")
     fun outingScreen() {
         val home = City("addr_1", "內湖區", "臺北市內湖區", 25.08, 121.57, label = "住家")
         val work = City("addr_2", "信義區", "臺北市信義區", 25.03, 121.56, label = "公司")
@@ -193,13 +193,24 @@ class ScreenshotTest {
     }
 
     @Test
-    @Config(qualifiers = "w400dp-h900dp-xhdpi")
+    @Config(qualifiers = "w400dp-h1250dp-xhdpi")
     fun footprints() = capture("15_footprints") {
+        val since = java.time.LocalDateTime.of(2026, 10, 1, 0, 0).toInstant(ZoneOffset.ofHours(8)).toEpochMilli()
+        val oil = com.charlie.weather.data.MaintenanceItem("oil", "機油", 1000, since, startKm = 870.0)
+        val tyre = com.charlie.weather.data.MaintenanceItem("tyre", "輪胎", 15000, since, startKm = 4200.0)
+        val latest = sampleJourneys.first()
         FootprintsScreen(
             journeys = sampleJourneys,
             onOpen = {},
             onDelete = {},
             onOpenSettings = {},
+            maintenance = com.charlie.weather.data.Maintenance.statuses(listOf(oil, tyre), sampleJourneys),
+            parking = com.charlie.weather.data.ParkingSpot(
+                latest.id,
+                com.charlie.weather.data.LatLon(latest.points.last().latitude, latest.points.last().longitude),
+                latest.endTime,
+            ),
+            parkingAddress = "新北市中和區中正路 200 號",
             today = LocalDate.of(2026, 10, 22),
             zone = ZoneOffset.ofHours(8),
         )
@@ -356,9 +367,16 @@ class ScreenshotTest {
             androidx.compose.ui.Modifier.fillMaxSize().aurora().padding(16.dp),
         ) {
             Panel {
+                RidingFeelPanel(
+                    com.charlie.weather.data.RidingFeel(
+                        feelsLike = 8.2, temperature = 12.0, speedKmh = 50.0, hottest = 14.0,
+                        wear = listOf("防風外套", "保暖手套"), rainGear = "雨衣放車廂備著",
+                    ),
+                )
                 RouteHazards(
                     listOf(
                         com.charlie.weather.data.RouteHazard.Alert("大雨特報", listOf("苗栗縣", "臺中市")),
+                        com.charlie.weather.data.RouteHazard.WetRoad(2.4, stop),
                         com.charlie.weather.data.RouteHazard.Wind(52.0, stop),
                         com.charlie.weather.data.RouteHazard.Sunset(now.plusMinutes(32), stop),
                         com.charlie.weather.data.RouteHazard.Cold(8.6, 13.0, riding = true, stop = stop),
