@@ -134,7 +134,7 @@ fun CityWeatherPage(
                 }
                 item { HourlyCard(w, Modifier.fillMaxWidth()) { onOpenDetail(DetailMetric.TEMPERATURE, null) } }
                 item { DailyCard(w, Modifier.fillMaxWidth()) { date -> onOpenDetail(DetailMetric.TEMPERATURE, date) } }
-                // 雷達回波（台灣用氣象署、其他地方用 RainViewer）與東亞衛星雲圖；捲到附近才下載
+                // 雷達回波（台灣用氣象署、其他地方用 RainViewer）；捲到附近才下載
                 item { SkyCard(city, w.fetchedAtMillis, Modifier.fillMaxWidth()) }
                 if (w.typhoons.isNotEmpty()) {
                     item { TyphoonCard(w.typhoons, city, Modifier.fillMaxWidth(), onClick = onOpenTyphoon) }

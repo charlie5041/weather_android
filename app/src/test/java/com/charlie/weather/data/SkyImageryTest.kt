@@ -17,12 +17,6 @@ class SkyImageryTest {
     }
 
     @Test
-    fun satelliteTimeFromMetadata() {
-        val json = """{"cwaopendata":{"dataset":{"GeoInfo":{"LongitudeRange":"102.0-155.0","LatitudeRange":"0.0-50.0"},"ObsTime":{"Datetime":"2026-12-25T09:50:00+08:00"},"Resource":{"ResourceDesc":"高解析東亞紅外線彩色衛星雲圖"}}}}"""
-        assertEquals(LocalDateTime.of(2026, 12, 25, 9, 50), CwaSatelliteImage.parseTime(json))
-    }
-
-    @Test
     fun radarCoversTaiwanAndOutlyingIslands() {
         assertTrue(CwaRadarImage.covers(25.04, 121.56)) // 台北
         assertTrue(CwaRadarImage.covers(21.95, 120.80)) // 墾丁
@@ -38,15 +32,6 @@ class SkyImageryTest {
         val (x, y) = CwaRadarImage.position(25.04, 121.56)
         assertEquals(2136 / 3600f, x, 0.001f)
         assertEquals(876 / 3600f, y, 0.001f)
-    }
-
-    @Test
-    fun satelliteCoversEastAsiaOnly() {
-        assertTrue(CwaSatelliteImage.covers(25.04, 121.56))
-        assertTrue(CwaSatelliteImage.covers(35.68, 139.69)) // 東京
-        assertTrue(CwaSatelliteImage.covers(13.75, 100.50)) // 曼谷
-        assertFalse(CwaSatelliteImage.covers(51.51, -0.13)) // 倫敦
-        assertFalse(CwaSatelliteImage.covers(40.71, -74.0)) // 紐約
     }
 
     @Test
@@ -76,10 +61,6 @@ class SkyImageryTest {
         // 2026-12-25 在氣象署網站實際下載成功的檔名
         val t = LocalDateTime.of(2026, 12, 25, 10, 50)
         assertEquals("https://www.cwa.gov.tw/Data/radar/CV1_TW_1000_202612251050.png", CwaWebFrames.radarUrl(t))
-        assertEquals(
-            "https://www.cwa.gov.tw/Data/satellite/LCC_IR1_CR_1000/LCC_IR1_CR_1000-2026-12-25-10-50.jpg",
-            CwaWebFrames.satelliteUrl(t),
-        )
     }
 
     @Test
@@ -89,8 +70,6 @@ class SkyImageryTest {
         assertEquals(13, radar.size)
         assertEquals(LocalDateTime.of(2026, 12, 24, 22, 10), radar.first()) // 跨日
         assertEquals(latest, radar.last())
-        val sat = CwaWebFrames.frameTimes(latest, CwaWebFrames.SATELLITE_FRAMES, CwaWebFrames.SATELLITE_STEP_MINUTES)
-        assertEquals(listOf(22 * 60 + 10, 22 * 60 + 30, 22 * 60 + 50, 23 * 60 + 10, 23 * 60 + 30, 23 * 60 + 50, 10), sat.map { it.hour * 60 + it.minute })
         // 不是整 10 分的時間先往下取整
         assertEquals(LocalDateTime.of(2026, 12, 25, 10, 50), CwaWebFrames.frameTimes(LocalDateTime.of(2026, 12, 25, 10, 57, 30), 1, 10).single())
     }
