@@ -8,7 +8,7 @@ import java.time.LocalDateTime
  * 只給機車與單車；汽車與步行為 null。
  */
 data class RidingFeel(
-    /** 最冷那一點的騎乘體感（°C） */
+    /** 要顯示的那一點的騎乘體感（°C）：天冷時是最冷的一點，天熱（最冷也有 20°）時是最熱的一點 */
     val feelsLike: Double,
     /** 那一點的氣溫（°C） */
     val temperature: Double,
@@ -16,6 +16,8 @@ data class RidingFeel(
     val speedKmh: Double,
     /** 沿路最高的體感溫度（°C），用來判斷要不要防曬、補水 */
     val hottest: Double?,
+    /** 顯示的是最熱的一點（天熱時） */
+    val warm: Boolean = false,
     /** 建議的穿著，短詞，例如「防風外套」「保暖手套」 */
     val wear: List<String>,
     /** 雨衣的建議，例如「雨衣要帶」「雨衣放車廂備著」「不用帶雨衣」 */
@@ -35,6 +37,9 @@ object RideComfort {
 
     /** 設定裡可選的機車平常時速 */
     val SCOOTER_KMH_OPTIONS = listOf(30, 40, 50, 60, 80)
+
+    /** 最冷的一點也有這麼暖（°C）時，改顯示最熱的一點 */
+    const val WARM_C = 20.0
 
     /** 路面濕滑：出發前（或經過前）這幾小時內下過雨 */
     const val WET_ROAD_HOURS = 3L
@@ -65,13 +70,17 @@ object RideComfort {
         if (speed <= 0) return null
         val points = forecast.stops.mapNotNull { stop -> stop.hour?.let { it to feelsLike(it, speed) } }
         val (coldHour, coldest) = points.minByOrNull { it.second } ?: return null
-        val hottest = forecast.stops.mapNotNull { it.hour?.apparentTemperature?.takeUnless(Double::isNaN) }.maxOrNull()
+        val hotHour = forecast.stops.mapNotNull { it.hour }.filter { !it.apparentTemperature.isNaN() }.maxByOrNull { it.apparentTemperature }
+        val hottest = hotHour?.apparentTemperature
         val level = forecast.stops.maxOfOrNull { it.rainLevel } ?: RainLevel.UNKNOWN
+        // 夏天最冷的一點也不冷，這時顯示最熱的一點比較有用（防曬、補水）
+        val warm = coldest >= WARM_C && hotHour != null
         return RidingFeel(
-            feelsLike = coldest,
-            temperature = coldHour.temperature,
+            feelsLike = if (warm) hottest!! else coldest,
+            temperature = if (warm) hotHour!!.temperature else coldHour.temperature,
             speedKmh = speed,
             hottest = hottest,
+            warm = warm,
             wear = wear(coldest, hottest),
             rainGear = rainGear(level, forecast.maxProbability),
         )

@@ -51,6 +51,19 @@ class RideComfortTest {
     }
 
     @Test
+    fun hotDayShowsHottestPoint() {
+        val w = weather((0..23).map { h ->
+            val t = start.withHour(0).plusHours(h.toLong())
+            HourlyForecast(t, 30.0, 2, 0, 0.0, isDay = true, apparentTemperature = if (h == 8) 35.0 else 33.0)
+        })
+        val feel = requireNotNull(RideComfort.feel(forecast(TravelMode.SCOOTER, w)))
+        assertTrue(feel.warm)
+        assertEquals(35.0, feel.feelsLike, 0.01)
+        assertEquals(30.0, feel.temperature, 0.01)
+        assertTrue("記得補水" in feel.wear)
+    }
+
+    @Test
     fun carAndWalkHaveNoRidingFeel() {
         val w = weather((0..23).map { hour(start.withHour(0).plusHours(it.toLong()), 12.0) })
         assertNull(RideComfort.feel(forecast(TravelMode.CAR, w)))

@@ -71,15 +71,23 @@ internal fun RidingFeelPanel(feel: RidingFeel, modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("騎乘體感", color = Palette.Ink2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            Text("氣溫 ${feel.temperature.deg()} · 時速 ${feel.speedKmh.roundToInt()}", color = Palette.Ink2, fontSize = 13.sp)
+            Text(if (feel.warm) "騎乘體感（最熱）" else "騎乘體感", color = Palette.Ink2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text(
+                if (feel.warm) "氣溫 ${feel.temperature.deg()}" else "氣溫 ${feel.temperature.deg()} · 時速 ${feel.speedKmh.roundToInt()}",
+                color = Palette.Ink2,
+                fontSize = 13.sp,
+            )
         }
         Row(verticalAlignment = Alignment.Bottom) {
             Text(feel.feelsLike.deg(), color = Palette.Primary, fontSize = 34.sp, fontWeight = FontWeight.Bold, lineHeight = 36.sp)
             Spacer(Modifier.width(8.dp))
-            val diff = (feel.temperature - feel.feelsLike).roundToInt()
+            val diff = (feel.feelsLike - feel.temperature).roundToInt()
             Text(
-                if (diff >= 2) "比氣溫冷 $diff 度" else "和氣溫差不多",
+                when {
+                    diff <= -2 -> "比氣溫冷 ${-diff} 度"
+                    diff >= 2 -> "比氣溫熱 $diff 度"
+                    else -> "和氣溫差不多"
+                },
                 color = Palette.Ink2,
                 fontSize = 14.sp,
                 modifier = Modifier.padding(bottom = 5.dp),
