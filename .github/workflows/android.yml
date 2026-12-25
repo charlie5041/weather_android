@@ -5,8 +5,8 @@ on:
     branches: ["**"]
     # 只改說明文件時不建置，省 Actions 分鐘數
     paths-ignore: ["**.md", "LICENSE"]
-  pull_request:
-    paths-ignore: ["**.md", "LICENSE"]
+  # 不另外用 pull_request 觸發：分支每次推送已經會跑，PR 上看得到同一個 commit 的結果。
+  # 兩個都開時同一次推送會跑兩遍，失敗時也會寄兩封信。
   workflow_dispatch:
     inputs:
       release:
