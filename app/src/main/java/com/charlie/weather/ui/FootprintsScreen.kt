@@ -17,6 +17,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.material.icons.filled.PlayArrow
+import com.charlie.weather.data.TrackReplay
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -98,6 +103,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -377,7 +384,26 @@ fun FootprintDetailScreen(
     /** 匯出 GPX；[hidePrivate] 時套用隱私區 */
     onExportGpx: (hidePrivate: Boolean) -> Unit = {},
     zone: ZoneId = ZoneId.systemDefault(),
+    /** 回放一開始的進度（截圖測試用） */
+    initialReplayProgress: Float = 0f,
 ) {
+    val replay = remember(journey.points) { TrackReplay.of(journey.points) }
+    var replayProgress by remember(journey.id) { mutableFloatStateOf(initialReplayProgress) }
+    var replaying by remember(journey.id) { mutableStateOf(false) }
+    var replaySpeed by remember(journey.id) { mutableIntStateOf(1) }
+    LaunchedEffect(replaying, replaySpeed, replay) {
+        if (!replaying || replay == null) return@LaunchedEffect
+        if (replayProgress >= 1f) replayProgress = 0f
+        var last = withFrameNanos { it }
+        while (replayProgress < 1f) {
+            val now = withFrameNanos { it }
+            replayProgress = (replayProgress + (now - last) / 1_000_000f * replaySpeed / replay.playbackMs).coerceAtMost(1f)
+            last = now
+        }
+        replaying = false
+    }
+    // 還沒按播放、或播完時照常顯示整條路線
+    val replayFrame = replay?.takeIf { replaying || replayProgress in 0.0001f..0.9999f }?.at(replayProgress.toDouble())
     var renaming by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
@@ -458,7 +484,24 @@ fun FootprintDetailScreen(
             photos = journey.photos,
             thumbs = thumbs,
             onPhoto = { viewing = it.id },
+            traveled = replayFrame?.let { replay?.traveled(it) },
         )
+        replay?.let { r ->
+            ReplayBar(
+                replay = r,
+                distanceKm = journey.distanceKm,
+                progress = replayProgress,
+                playing = replaying,
+                speed = replaySpeed,
+                zone = zone,
+                onPlay = { replaying = !replaying },
+                onSeek = {
+                    replaying = false
+                    replayProgress = it
+                },
+                onSpeed = { replaySpeed = if (replaySpeed >= 4) 1 else replaySpeed * 2 },
+            )
+        }
         PhotoStrip(journey, thumbs, addingPhotos, onAdd = pick, onOpen = { viewing = it.id })
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(PanelColor).padding(vertical = 14.dp),
@@ -847,9 +890,91 @@ internal fun TrackMap(
     photos: List<JourneyPhoto> = emptyList(),
     thumbs: Map<String, ImageBitmap> = emptyMap(),
     onPhoto: (JourneyPhoto) -> Unit = {},
+    /** 回放中已走過的路線（最後一點是目前位置）；null 時照常畫整條路線 */
+    traveled: List<LatLon>? = null,
 ) {
     val placed = photos.filter { it.position != null }
-    if (googleMap) GoogleTrackMap(points, placed, thumbs, onPhoto, modifier) else TileTrackMap(points, placed, thumbs, onPhoto, modifier)
+    if (googleMap) GoogleTrackMap(points, placed, thumbs, onPhoto, traveled, modifier) else TileTrackMap(points, placed, thumbs, onPhoto, traveled, modifier)
+}
+
+/** 地圖下方的回放控制：播放／暫停、拖曳進度、當時時刻與里程、倍速 */
+@Composable
+private fun ReplayBar(
+    replay: TrackReplay,
+    /** 足跡記下的里程：精簡後的軌跡會短一點，暫停期間的直線也不算，所以依比例換成這個 */
+    distanceKm: Double,
+    progress: Float,
+    playing: Boolean,
+    speed: Int,
+    zone: ZoneId,
+    onPlay: () -> Unit,
+    onSeek: (Float) -> Unit,
+    onSpeed: () -> Unit,
+) {
+    val frame = replay.at(progress.toDouble())
+    val walked = if (replay.totalKm > 0) frame.km / replay.totalKm * distanceKm else 0.0
+    val km = "%.1f / %.1f 公里".format(Locale.US, walked, distanceKm)
+    val label = when {
+        progress <= 0f && !playing -> "播放路線，看這趟從起點跑到終點"
+        frame.time != null -> clock(LocalDateTime.ofInstant(Instant.ofEpochMilli(frame.time), zone)) + "　" + km
+        else -> "$km　沒有時間紀錄，等速播放"
+    }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(PanelColor).padding(start = 6.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(
+            onClick = onPlay,
+            modifier = Modifier.semantics { contentDescription = if (playing) "暫停回放" else "播放路線" },
+        ) {
+            if (playing) {
+                // 核心圖示集沒有暫停圖示，自己畫兩條直線
+                Canvas(Modifier.size(24.dp)) {
+                    val w = 4.dp.toPx()
+                    val h = 14.dp.toPx()
+                    val top = (size.height - h) / 2
+                    drawRect(Palette.Ink, Offset(size.width / 2 - w - 2.dp.toPx(), top), androidx.compose.ui.geometry.Size(w, h))
+                    drawRect(Palette.Ink, Offset(size.width / 2 + 2.dp.toPx(), top), androidx.compose.ui.geometry.Size(w, h))
+                }
+            } else {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Palette.Ink)
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            Slider(
+                value = progress,
+                onValueChange = onSeek,
+                modifier = Modifier.height(32.dp).semantics { contentDescription = "回放進度" },
+                colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = FootTrack, inactiveTrackColor = FootTrack.copy(alpha = 0.25f)),
+            )
+            Text(label, color = FootSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.width(6.dp))
+        Text(
+            "${speed}×",
+            color = Palette.Ink,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.White.copy(alpha = 0.7f))
+                .clickable(role = Role.Button, onClickLabel = "切換播放速度", onClick = onSpeed)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        )
+    }
+}
+
+/** 回放中目前位置的圓點：白框、主色（Google 地圖的標記用） */
+private fun dotBitmap(sizePx: Int): android.graphics.Bitmap {
+    val out = android.graphics.Bitmap.createBitmap(sizePx, sizePx, android.graphics.Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(out)
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    val r = sizePx / 2f
+    paint.color = android.graphics.Color.WHITE
+    canvas.drawCircle(r, r, r, paint)
+    paint.color = FootTrack.toArgb()
+    canvas.drawCircle(r, r, r * 0.68f, paint)
+    return out
 }
 
 /** 圓形、白框的照片縮圖（Google 地圖的標記用） */
@@ -873,7 +998,16 @@ private fun circleBitmap(image: ImageBitmap, sizePx: Int): android.graphics.Bitm
 }
 
 @Composable
-private fun GoogleTrackMap(points: List<TrackPoint>, photos: List<JourneyPhoto>, thumbs: Map<String, ImageBitmap>, onPhoto: (JourneyPhoto) -> Unit, modifier: Modifier) {
+private fun GoogleTrackMap(
+    points: List<TrackPoint>,
+    photos: List<JourneyPhoto>,
+    thumbs: Map<String, ImageBitmap>,
+    onPhoto: (JourneyPhoto) -> Unit,
+    traveled: List<LatLon>?,
+    modifier: Modifier,
+) {
+    val headPx = with(LocalDensity.current) { 18.dp.roundToPx() }
+    val headIcon = remember(headPx) { BitmapDescriptorFactory.fromBitmap(dotBitmap(headPx)) }
     val markerPx = with(LocalDensity.current) { 44.dp.roundToPx() }
     val path = remember(points) { points.map { LatLng(it.latitude, it.longitude) } }
     val cameraState = rememberCameraPositionState()
@@ -890,7 +1024,21 @@ private fun GoogleTrackMap(points: List<TrackPoint>, photos: List<JourneyPhoto>,
         uiSettings = MapUiSettings(zoomControlsEnabled = false, mapToolbarEnabled = false, myLocationButtonEnabled = false),
         onMapLoaded = { loaded = true },
     ) {
-        if (path.size >= 2) {
+        if (path.size >= 2 && traveled != null) {
+            // 回放中：整條路線淡淡的，走過的部分照常畫
+            val done = traveled.map { LatLng(it.latitude, it.longitude) }
+            Polyline(points = path, color = FootTrack.copy(alpha = 0.35f), width = 12f, jointType = JointType.ROUND, startCap = RoundCap(), endCap = RoundCap())
+            if (done.size >= 2) {
+                Polyline(points = done, color = Palette.Ink, width = 20f, jointType = JointType.ROUND, startCap = RoundCap(), endCap = RoundCap())
+                Polyline(points = done, color = FootTrack, width = 12f, jointType = JointType.ROUND, startCap = RoundCap(), endCap = RoundCap())
+            }
+            Circle(center = path.first(), radius = 25.0, fillColor = RouteDry, strokeColor = Color.White, strokeWidth = 4f)
+            Circle(center = path.last(), radius = 25.0, fillColor = FootEnd, strokeColor = Palette.Ink, strokeWidth = 4f)
+            val headState = rememberMarkerState(key = "replay_head")
+            val head = done.last()
+            androidx.compose.runtime.SideEffect { headState.position = head }
+            Marker(state = headState, icon = headIcon, anchor = Offset(0.5f, 0.5f), zIndex = 4f, onClick = { true })
+        } else if (path.size >= 2) {
             Polyline(points = path, color = Palette.Ink, width = 20f, jointType = JointType.ROUND, startCap = RoundCap(), endCap = RoundCap())
             Polyline(points = path, color = FootTrack, width = 12f, jointType = JointType.ROUND, startCap = RoundCap(), endCap = RoundCap())
             Circle(center = path.first(), radius = 25.0, fillColor = RouteDry, strokeColor = Color.White, strokeWidth = 4f)
@@ -918,7 +1066,14 @@ private fun GoogleTrackMap(points: List<TrackPoint>, photos: List<JourneyPhoto>,
 }
 
 @Composable
-private fun TileTrackMap(points: List<TrackPoint>, photos: List<JourneyPhoto>, thumbs: Map<String, ImageBitmap>, onPhoto: (JourneyPhoto) -> Unit, modifier: Modifier) {
+private fun TileTrackMap(
+    points: List<TrackPoint>,
+    photos: List<JourneyPhoto>,
+    thumbs: Map<String, ImageBitmap>,
+    onPhoto: (JourneyPhoto) -> Unit,
+    traveled: List<LatLon>?,
+    modifier: Modifier,
+) {
     val context = LocalContext.current
     val positions = remember(points) { points.map { LatLon(it.latitude, it.longitude) } }
     BoxWithConstraints(modifier.background(FootMapPlaceholder)) {
@@ -961,11 +1116,21 @@ private fun TileTrackMap(points: List<TrackPoint>, photos: List<JourneyPhoto>, t
                 )
             }
             val pts = positions.map { viewport.project(it).let { (x, y) -> Offset(x, y) } }
-            if (pts.size >= 2) {
-                val path = Path().apply {
-                    moveTo(pts[0].x, pts[0].y)
-                    for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
+            fun pathOf(list: List<Offset>) = Path().apply {
+                moveTo(list[0].x, list[0].y)
+                for (i in 1 until list.size) lineTo(list[i].x, list[i].y)
+            }
+            val done = traveled?.map { viewport.project(it).let { (x, y) -> Offset(x, y) } }
+            if (pts.size >= 2 && done != null) {
+                // 回放中：整條路線淡淡的，走過的部分照常畫
+                drawPath(pathOf(pts), FootTrack.copy(alpha = 0.35f), style = Stroke(width = 4.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                if (done.size >= 2) {
+                    val path = pathOf(done)
+                    drawPath(path, Color.White, style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    drawPath(path, FootTrack, style = Stroke(width = 4.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
                 }
+            } else if (pts.size >= 2) {
+                val path = pathOf(pts)
                 drawPath(path, Color.White, style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
                 drawPath(path, FootTrack, style = Stroke(width = 4.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
@@ -973,6 +1138,10 @@ private fun TileTrackMap(points: List<TrackPoint>, photos: List<JourneyPhoto>, t
             drawCircle(RouteDry, 5.5.dp.toPx(), pts.first())
             drawCircle(Color.White, 8.dp.toPx(), pts.last())
             drawCircle(FootEnd, 5.5.dp.toPx(), pts.last())
+            done?.lastOrNull()?.let { head ->
+                drawCircle(Color.White, 9.dp.toPx(), head)
+                drawCircle(FootTrack, 6.dp.toPx(), head)
+            }
             photos.forEach { ph ->
                 val thumb = thumbs[ph.id] ?: return@forEach
                 val (x, y) = viewport.project(ph.position ?: return@forEach)

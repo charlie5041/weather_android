@@ -309,6 +309,20 @@ class ScreenshotTest {
     }
 
     @Test
+    @Config(qualifiers = "w400dp-h900dp-xhdpi")
+    fun footprintReplay() = capture("17_footprint_replay") {
+        FootprintDetailScreen(
+            journey = sampleJourneys[2],
+            onRename = {},
+            onDelete = {},
+            onClose = {},
+            googleMap = false,
+            zone = ZoneOffset.ofHours(8),
+            initialReplayProgress = 0.45f,
+        )
+    }
+
+    @Test
     @Config(qualifiers = "w400dp-h500dp-xhdpi")
     fun shareCard() = capture("18_share_card") {
         val j = sampleJourneys[1]
