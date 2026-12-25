@@ -198,6 +198,7 @@ class ScreenshotTest {
         FootprintsScreen(
             journeys = sampleJourneys,
             onOpen = {},
+            onDelete = {},
             onOpenSettings = {},
             today = LocalDate.of(2026, 10, 22),
             zone = ZoneOffset.ofHours(8),

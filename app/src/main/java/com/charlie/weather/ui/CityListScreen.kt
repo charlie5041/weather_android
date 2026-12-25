@@ -176,11 +176,11 @@ fun CityListScreen(
 }
 
 @Composable
-private fun UndoBar(text: String, onUndo: () -> Unit, modifier: Modifier = Modifier) {
+internal fun UndoBar(text: String, onUndo: () -> Unit, modifier: Modifier = Modifier, navigationBarInset: Boolean = true) {
     Row(
         modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
+            .then(if (navigationBarInset) Modifier.navigationBarsPadding() else Modifier)
             .padding(horizontal = 16.dp, vertical = 12.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(Palette.Ink)
@@ -326,9 +326,10 @@ private fun ReorderableCityList(
     }
 }
 
+/** 滑動刪除的一列。[bothWays] 為 false 時只能往左滑（從右往左），避免和左右切換分頁的習慣打架。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SwipeToDeleteRow(onDelete: () -> Unit, content: @Composable () -> Unit) {
+internal fun SwipeToDeleteRow(onDelete: () -> Unit, bothWays: Boolean = true, content: @Composable () -> Unit) {
     val currentOnDelete by rememberUpdatedState(onDelete)
     val state = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
@@ -343,6 +344,7 @@ private fun SwipeToDeleteRow(onDelete: () -> Unit, content: @Composable () -> Un
     )
     SwipeToDismissBox(
         state = state,
+        enableDismissFromStartToEnd = bothWays,
         backgroundContent = {
             // 往哪邊滑，刪除圖示就出現在露出來的那一側
             val fromStart = state.dismissDirection == SwipeToDismissBoxValue.StartToEnd
