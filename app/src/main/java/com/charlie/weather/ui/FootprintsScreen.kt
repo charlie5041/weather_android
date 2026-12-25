@@ -95,6 +95,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -188,6 +191,8 @@ fun FootprintsScreen(
     journeys: List<Journey>,
     onOpen: (Journey) -> Unit,
     onOpenSettings: () -> Unit,
+    /** 在清單上往左滑刪除一趟；底部會出現「復原」 */
+    onDelete: ((Journey) -> Unit)? = null,
     /** 開始只記錄足跡；已經在記錄、騎乘或行車提醒時為 null（進行中橫條會顯示） */
     photoFiles: PhotoFiles = { _, _, _ -> null },
     /** 挑好要匯入的 GPX 檔 */
@@ -264,13 +269,21 @@ fun FootprintsScreen(
                     modifier = Modifier.padding(top = 8.dp),
                 )
             }
-            items(list, key = { it.id }) { j -> JourneyRow(j, zone, photoFiles, onClick = { onOpen(j) }) }
+            items(list, key = { it.id }) { j ->
+                if (onDelete != null) {
+                    SwipeToDeleteRow(onDelete = { onDelete(j) }, bothWays = false) {
+                        JourneyRow(j, zone, photoFiles, onClick = { onOpen(j) }, onDelete = { onDelete(j) })
+                    }
+                } else {
+                    JourneyRow(j, zone, photoFiles, onClick = { onOpen(j) })
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun JourneyRow(journey: Journey, zone: ZoneId, photoFiles: PhotoFiles, onClick: () -> Unit) {
+private fun JourneyRow(journey: Journey, zone: ZoneId, photoFiles: PhotoFiles, onClick: () -> Unit, onDelete: (() -> Unit)? = null) {
     val start = journey.startDateTime(zone)
     val cover = rememberPhoto(journey.photos.firstOrNull()?.let { photoFiles(journey.id, it.id, true) }, thumbnail = true)
     Row(
@@ -278,6 +291,14 @@ private fun JourneyRow(journey: Journey, zone: ZoneId, photoFiles: PhotoFiles, o
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(PanelColor)
+            // 用 TalkBack 時滑不了，給一個「刪除」動作
+            .then(
+                if (onDelete != null) {
+                    Modifier.semantics { customActions = listOf(CustomAccessibilityAction("刪除") { onDelete(); true }) }
+                } else {
+                    Modifier
+                },
+            )
             .clickable(role = Role.Button, onClick = onClick)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -539,7 +560,7 @@ fun FootprintDetailScreen(
             onDismissRequest = { deleting = false },
             containerColor = Color.White,
             title = { Text("刪除這趟足跡？", color = Palette.Ink) },
-            text = { Text("刪除後無法復原。", color = FootSecondary) },
+            text = { Text("刪除後 5 秒內可以在足跡清單按「復原」。", color = FootSecondary) },
             confirmButton = {
                 TextButton(onClick = {
                     deleting = false

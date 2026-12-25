@@ -77,6 +77,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDateTime
 
@@ -237,6 +239,28 @@ fun WeatherApp(
     }
     val pagerState = rememberPagerState { cities.size }
     val scope = rememberCoroutineScope()
+    // 剛滑掉、還能復原的足跡：先從清單藏起來，5 秒後才真的刪檔，所以復原時路線、名稱、照片都還在。
+    // 這 5 秒內 App 被關掉，檔案就不會被刪，下次打開足跡還在（寧可留著也不要誤刪）。
+    var pendingDelete by remember { mutableStateOf<Journey?>(null) }
+    var deleteJob by remember { mutableStateOf<Job?>(null) }
+    fun deleteJourney(j: Journey) {
+        // 上一筆還在等復原時又刪一筆：上一筆立刻真的刪掉，底部只留最新一筆的復原
+        pendingDelete?.let { prev ->
+            deleteJob?.cancel()
+            scope.launch { journeyStore.delete(prev.id) }
+        }
+        pendingDelete = j
+        deleteJob = scope.launch {
+            delay(5_000)
+            journeyStore.delete(j.id)
+            if (pendingDelete?.id == j.id) pendingDelete = null
+        }
+    }
+    fun undoDeleteJourney() {
+        deleteJob?.cancel()
+        deleteJob = null
+        pendingDelete = null
+    }
     val commutePlaces = remember(cities) { Commute.homeAndWork(cities) }
     val privacyRadiusM = remember(settingsVersion) { AppSettings(context).sharePrivacyRadiusM }
     val privacyZones = remember(cities, settingsVersion) {
@@ -355,8 +379,9 @@ fun WeatherApp(
                         speedCameras = remember(settingsVersion) { AppSettings(context).speedCameras },
                     )
                     Tab.FOOTPRINTS -> FootprintsScreen(
-                        journeys = journeys,
+                        journeys = pendingDelete?.let { p -> journeys.filter { it.id != p.id } } ?: journeys,
                         onOpen = { openJourneyId = it.id },
+                        onDelete = ::deleteJourney,
                         onOpenSettings = openSettings,
                         photoFiles = photoFiles,
                         onImportGpx = { uri ->
@@ -379,6 +404,11 @@ fun WeatherApp(
                     )
                 }
                 Column(Modifier.align(Alignment.BottomCenter)) {
+                    if (tab == Tab.FOOTPRINTS) {
+                        pendingDelete?.let { j ->
+                            UndoBar(text = "已刪除「${j.title}」", onUndo = ::undoDeleteJourney, navigationBarInset = false)
+                        }
+                    }
                     // 騎乘中或行車提醒時，三個分頁都看得到狀態，點了打開騎乘中畫面
                     live?.let { LiveBar(it, onOpen = { showRide = true }, onStop = ::stopLive) }
                     TabBar(selected = tab, onSelect = { tab = it })
@@ -523,7 +553,7 @@ fun WeatherApp(
                         onRename = { name -> scope.launch { journeyStore.rename(j.id, name) } },
                         onDelete = {
                             openJourneyId = null
-                            scope.launch { journeyStore.delete(j.id) }
+                            deleteJourney(j)
                         },
                         onClose = { openJourneyId = null },
                         onAddPhotos = { uris ->
