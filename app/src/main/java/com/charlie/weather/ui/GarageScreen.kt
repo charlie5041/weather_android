@@ -423,7 +423,7 @@ private fun GarageHero(summary: GarageSummary, odometerAt: Long?, onEditOdometer
                 val since = summary.sinceKm ?: 0.0
                 Text(
                     buildString {
-                        append(odometerAt?.let { dayLabel(it, today, zone) } ?: "")
+                        append(odometerAt?.let { dayLabel(it, today, zone) + " " } ?: "")
                         append("填的里程")
                         if (since >= 0.5) append("＋足跡 %,d 公里".format(Locale.US, since.roundToInt()))
                     },
