@@ -27,6 +27,7 @@ import androidx.core.content.ContextCompat
 import com.charlie.weather.MainActivity
 import com.charlie.weather.R
 import com.charlie.weather.data.AppSettings
+import com.charlie.weather.data.Garage
 import com.charlie.weather.data.Maintenance
 import com.charlie.weather.data.CameraAhead
 import com.charlie.weather.data.CameraAlerts
@@ -1019,11 +1020,13 @@ class RideService : Service() {
         private suspend fun checkMaintenance(app: Context, store: JourneyStore) {
             val settings = AppSettings(app)
             val items = Maintenance.fromJson(settings.maintenanceJson).takeIf { it.isNotEmpty() } ?: return
-            val due = Maintenance.toNotify(Maintenance.statuses(items, store.list()))
+            val journeys = store.list()
+            val odometer = Garage.odometerKm(Garage.odometerFromJson(settings.odometerJson), journeys)
+            val due = Maintenance.toNotify(Maintenance.statuses(items, journeys, odometer))
             if (due.isEmpty()) return
             settings.maintenanceJson = Maintenance.toJson(Maintenance.markNotified(items, due.map { it.item }))
             val names = due.joinToString("、") { it.item.name }
-            savedNotice(app, "${names}該保養了", "已經超過設定的里程，換好後到足跡頁按「剛換好」重新計算", ID_MAINTENANCE)
+            savedNotice(app, "${names}該保養了", "已經超過設定的里程，換好後到足跡 → 愛車記一筆保養，就會重新計算", ID_MAINTENANCE)
         }
 
         private fun savedNotice(app: Context, title: String, text: String, id: Int = ID_JOURNEY) {

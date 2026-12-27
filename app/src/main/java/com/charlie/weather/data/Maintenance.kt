@@ -9,6 +9,9 @@ import kotlin.math.max
  * 一個保養項目：每 [intervalKm] 公里一次，從 [since]（上次保養，epoch 毫秒）起算，
  * 當時已經騎了 [startKm] 公里（新增時估計「上次換到現在騎了多少」）。
  * [notifiedSince] 等於 [since] 時表示這一輪已經通知過「該保養了」。
+ *
+ * 有了里程表（[Odometer]）之後改用 [lastOdoKm]：上次保養時里程表的讀數，
+ * 已騎＝目前里程－[lastOdoKm]。這樣加油時填的里程會把沒記錄足跡的那幾趟也算進來。
  */
 data class MaintenanceItem(
     val id: String,
@@ -17,6 +20,7 @@ data class MaintenanceItem(
     val since: Long,
     val startKm: Double = 0.0,
     val notifiedSince: Long = 0,
+    val lastOdoKm: Double? = null,
 )
 
 /** 一個保養項目目前的狀況 */
@@ -43,22 +47,49 @@ object Maintenance {
         "空氣濾清器" to 5_000,
         "煞車皮" to 8_000,
         "輪胎" to 15_000,
+        "洗鏈條" to 1_000,
+        "火星塞" to 10_000,
+        "傳動皮帶" to 15_000,
     )
 
     fun counts(journey: Journey): Boolean = journey.averageKmh >= MIN_AVERAGE_KMH
 
-    fun riddenKm(item: MaintenanceItem, journeys: List<Journey>): Double =
+    /** 只用足跡算（還沒設定里程表，或這一項還沒對上里程表） */
+    fun footprintKm(item: MaintenanceItem, journeys: List<Journey>): Double =
         item.startKm + journeys.filter { it.startTime >= item.since && counts(it) }.sumOf { it.distanceKm }
 
+    /**
+     * 上次保養後騎了多少。有里程表（[odometerKm] 是目前讀數）而且這一項記了 [MaintenanceItem.lastOdoKm] 時用里程表相減，
+     * 否則用足跡累計。里程表往回改小時不會變成負的。
+     */
+    fun riddenKm(item: MaintenanceItem, journeys: List<Journey>, odometerKm: Double? = null): Double {
+        val last = item.lastOdoKm
+        return if (odometerKm != null && last != null) (odometerKm - last).coerceAtLeast(0.0) else footprintKm(item, journeys)
+    }
+
     /** 依剩餘里程排序（最該保養的在前） */
-    fun statuses(items: List<MaintenanceItem>, journeys: List<Journey>): List<MaintenanceStatus> =
-        items.map { MaintenanceStatus(it, riddenKm(it, journeys)) }.sortedBy { it.remainingKm }
+    fun statuses(items: List<MaintenanceItem>, journeys: List<Journey>, odometerKm: Double? = null): List<MaintenanceStatus> =
+        items.map { MaintenanceStatus(it, riddenKm(it, journeys, odometerKm)) }.sortedBy { it.remainingKm }
 
-    fun create(name: String, intervalKm: Int, startKm: Double, now: Long = System.currentTimeMillis()) =
-        MaintenanceItem(UUID.randomUUID().toString(), name.trim(), intervalKm, now, startKm.coerceAtLeast(0.0))
+    /** 新增項目；[startKm] 是「上次換到現在大約騎了幾公里」，有里程表時換算成上次保養的讀數 */
+    fun create(name: String, intervalKm: Int, startKm: Double, now: Long = System.currentTimeMillis(), odometerKm: Double? = null): MaintenanceItem {
+        val ridden = startKm.coerceAtLeast(0.0)
+        return MaintenanceItem(
+            UUID.randomUUID().toString(), name.trim(), intervalKm, now, ridden,
+            lastOdoKm = odometerKm?.let { it - ridden },
+        )
+    }
 
-    /** 剛保養完：從現在重新算 */
-    fun reset(item: MaintenanceItem, now: Long = System.currentTimeMillis()) = item.copy(since = now, startKm = 0.0, notifiedSince = 0)
+    /** 剛保養完：從現在（或 [odometerKm] 這個讀數）重新算 */
+    fun reset(item: MaintenanceItem, now: Long = System.currentTimeMillis(), odometerKm: Double? = null) =
+        item.copy(since = now, startKm = 0.0, notifiedSince = 0, lastOdoKm = odometerKm)
+
+    /**
+     * 第一次對上里程表：還沒有 [MaintenanceItem.lastOdoKm] 的項目，用「足跡算出的已騎」換成里程表讀數，
+     * 換算前後剩餘里程一樣。之後再改里程表時不動這些讀數，差額就是沒記錄到的里程，會算進保養。
+     */
+    fun anchorTo(items: List<MaintenanceItem>, journeys: List<Journey>, odometerKm: Double): List<MaintenanceItem> =
+        items.map { if (it.lastOdoKm != null) it else it.copy(lastOdoKm = odometerKm - footprintKm(it, journeys)) }
 
     /** 到期、而且這一輪還沒通知過的項目 */
     fun toNotify(statuses: List<MaintenanceStatus>): List<MaintenanceStatus> =
@@ -78,7 +109,8 @@ object Maintenance {
                     .put("intervalKm", i.intervalKm)
                     .put("since", i.since)
                     .put("startKm", i.startKm)
-                    .put("notifiedSince", i.notifiedSince),
+                    .put("notifiedSince", i.notifiedSince)
+                    .apply { i.lastOdoKm?.let { put("lastOdoKm", it) } },
             )
         }
     }.toString()
@@ -96,6 +128,7 @@ object Maintenance {
                 since = o.optLong("since"),
                 startKm = o.optDouble("startKm", 0.0).takeUnless { it.isNaN() } ?: 0.0,
                 notifiedSince = o.optLong("notifiedSince"),
+                lastOdoKm = o.optDouble("lastOdoKm", Double.NaN).takeUnless { it.isNaN() },
             )
         }
     }
