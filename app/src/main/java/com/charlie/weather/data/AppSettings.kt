@@ -24,6 +24,35 @@ class AppSettings(context: Context) {
         get() = prefs.getString("maintenance_items", null)
         set(value) = prefs.edit().putString("maintenance_items", value).apply()
 
+    /** 愛車：里程表最後的讀數（JSON，見 [Garage]） */
+    var odometerJson: String?
+        get() = prefs.getString("odometer", null)
+        set(value) = prefs.edit().putString("odometer", value).apply()
+
+    /** 愛車：加油、保養、費用紀錄（JSON，見 [Garage]） */
+    var carRecordsJson: String?
+        get() = prefs.getString("car_records", null)
+        set(value) = prefs.edit().putString("car_records", value).apply()
+
+    /** 愛車：車名（例如 Z650）；空白時顯示「我的車」 */
+    var vehicleName: String
+        get() = prefs.getString("vehicle_name", null).orEmpty()
+        set(value) = prefs.edit().putString("vehicle_name", value).apply()
+
+    var garage: GarageData
+        get() = GarageData(
+            vehicleName = vehicleName,
+            odometer = Garage.odometerFromJson(odometerJson),
+            items = Maintenance.fromJson(maintenanceJson),
+            records = Garage.recordsFromJson(carRecordsJson),
+        )
+        set(value) {
+            vehicleName = value.vehicleName
+            odometerJson = Garage.odometerToJson(value.odometer)
+            maintenanceJson = Maintenance.toJson(value.items)
+            carRecordsJson = Garage.recordsToJson(value.records)
+        }
+
     /** 足跡頁「停車位置」按了關閉的那一趟足跡 id（下一趟結束後會再出現） */
     var dismissedParkingJourney: String?
         get() = prefs.getString("dismissed_parking_journey", null)

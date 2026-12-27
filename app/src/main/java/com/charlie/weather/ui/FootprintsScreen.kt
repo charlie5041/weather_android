@@ -210,9 +210,12 @@ fun FootprintsScreen(
     onImportGpx: (Uri) -> Unit = {},
     /** 正在匯入 */
     importing: Boolean = false,
-    /** 保養項目（最該保養的在前） */
+    /** 愛車：車名、目前里程、平均油耗、保養項目（最該保養的在前） */
+    vehicleName: String = "",
+    odometerKm: Double? = null,
+    averageKmPerLiter: Double? = null,
     maintenance: List<MaintenanceStatus> = emptyList(),
-    onOpenMaintenance: () -> Unit = {},
+    onOpenGarage: () -> Unit = {},
     /** 最近一趟足跡的終點；沒有或關掉時為 null */
     parking: ParkingSpot? = null,
     parkingAddress: String? = null,
@@ -276,7 +279,7 @@ fun FootprintsScreen(
         }
         item(key = "garage") {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                MaintenanceCard(maintenance, onOpenMaintenance, Modifier.weight(1f).fillMaxHeight())
+                GarageCard(vehicleName, odometerKm, averageKmPerLiter, maintenance, onOpenGarage, Modifier.weight(1f).fillMaxHeight())
                 parking?.let { spot ->
                     ParkingCard(
                         spot,

@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -157,30 +158,54 @@ private fun remainingText(s: MaintenanceStatus): String = when {
     else -> "${s.item.name}再 %,d 公里".format(Locale.US, s.remainingKm.roundToInt())
 }
 
-/** 最該保養的一項；點了打開保養清單。沒有項目時是「加保養提醒」。 */
+/**
+ * 愛車：車名、里程、最該保養的一項；點了打開愛車頁（保養、加油、費用）。
+ * 還沒有任何資料時是「保養、加油紀錄」的入口。
+ */
 @Composable
-internal fun MaintenanceCard(statuses: List<MaintenanceStatus>, onOpen: () -> Unit, modifier: Modifier = Modifier) {
-    FootPanel(modifier.clickable(role = Role.Button, onClickLabel = "保養提醒", onClick = onOpen)) {
-        Text("保養", color = Palette.Ink2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+internal fun GarageCard(
+    vehicleName: String,
+    odometerKm: Double?,
+    averageKmPerLiter: Double?,
+    statuses: List<MaintenanceStatus>,
+    onOpen: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FootPanel(modifier.clickable(role = Role.Button, onClickLabel = "打開愛車", onClick = onOpen)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(vehicleName.ifBlank { "愛車" }, color = Palette.Ink2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Palette.Ink3, modifier = Modifier.size(18.dp))
+        }
         val top = statuses.firstOrNull()
-        if (top == null) {
-            Text("加保養提醒", color = Palette.Primary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Text("機油、輪胎…用足跡里程自動算", color = Palette.Ink2, fontSize = 12.sp, lineHeight = 16.sp)
-        } else {
+        if (odometerKm == null && top == null) {
+            Text("保養、加油紀錄", color = Palette.Primary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text("機油、輪胎提醒，算油耗與花費", color = Palette.Ink2, fontSize = 12.sp, lineHeight = 16.sp)
+            return@FootPanel
+        }
+        odometerKm?.let {
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text("%,d".format(Locale.US, it.roundToInt()), color = Palette.Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold, lineHeight = 26.sp)
+                Text(" 公里", color = Palette.Ink2, fontSize = 13.sp, modifier = Modifier.padding(bottom = 2.dp))
+            }
+        }
+        if (top != null) {
             Text(
                 remainingText(top),
                 color = if (top.due) Palette.DangerInk else Palette.Ink,
-                fontSize = 16.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 2,
             )
             MaintenanceBar(top)
-            Text(
-                if (statuses.size > 1) "還有 ${statuses.size - 1} 項 · 點了看全部" else "每 %,d 公里".format(Locale.US, top.item.intervalKm),
-                color = Palette.Ink2,
-                fontSize = 12.sp,
-            )
         }
+        Text(
+            listOfNotNull(
+                averageKmPerLiter?.let { "油耗 %.1f".format(Locale.US, it) },
+                if (statuses.size > 1) "還有 ${statuses.size - 1} 項保養" else null,
+            ).joinToString(" · ").ifEmpty { "點了看保養與加油" },
+            color = Palette.Ink2,
+            fontSize = 12.sp,
+        )
     }
 }
 
@@ -251,118 +276,6 @@ internal fun ParkingCard(
                 .padding(vertical = 10.dp),
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
-    }
-}
-
-/** 保養清單：每項的剩餘里程、「剛換好」重新算、刪除；最下面新增。 */
-@Composable
-internal fun MaintenanceDialog(
-    statuses: List<MaintenanceStatus>,
-    onReset: (MaintenanceItem) -> Unit,
-    onDelete: (MaintenanceItem) -> Unit,
-    onAdd: (name: String, intervalKm: Int, startKm: Double) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var adding by remember { mutableStateOf(statuses.isEmpty()) }
-    var name by remember { mutableStateOf(Maintenance.PRESETS.first().first) }
-    var interval by remember { mutableStateOf(Maintenance.PRESETS.first().second.toString()) }
-    var ridden by remember { mutableStateOf("0") }
-    val intervalKm = interval.toIntOrNull()?.takeIf { it > 0 }
-    val riddenKm = ridden.toDoubleOrNull()?.takeIf { it >= 0 }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Color.White,
-        title = { Text(if (adding) "加保養提醒" else "保養", color = Palette.Ink) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (!adding) {
-                    statuses.forEachIndexed { i, s ->
-                        if (i > 0) HorizontalDivider(color = Palette.Well)
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(remainingText(s), color = if (s.due) Palette.DangerInk else Palette.Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                            MaintenanceBar(s)
-                            Text(
-                                "已騎 %,d / %,d 公里".format(Locale.US, s.riddenKm.roundToInt(), s.item.intervalKm),
-                                color = Palette.Ink2,
-                                fontSize = 13.sp,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TextButton(onClick = { onReset(s.item) }) { Text("剛換好", color = Palette.Primary) }
-                                TextButton(onClick = { onDelete(s.item) }) { Text("刪除", color = Palette.DangerInk) }
-                            }
-                        }
-                    }
-                    Text(
-                        "里程用足跡自動累計，平均時速 12 公里以下的足跡（走路、爬山）不算。沒記錄的那幾趟不會算進去。",
-                        color = Palette.Ink2,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                    )
-                } else {
-                    PresetChips(name) { preset ->
-                        name = preset.first
-                        interval = preset.second.toString()
-                    }
-                    OutlinedTextField(name, { name = it }, label = { Text("項目") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(
-                        interval,
-                        { interval = it.filter(Char::isDigit).take(6) },
-                        label = { Text("每幾公里一次") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        ridden,
-                        { ridden = it.filter(Char::isDigit).take(6) },
-                        label = { Text("上次換到現在大約騎了幾公里") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text("剛換好就填 0。之後的里程用足跡自動累計。", color = Palette.Ink2, fontSize = 12.sp)
-                }
-            }
-        },
-        confirmButton = {
-            if (adding) {
-                TextButton(
-                    enabled = name.isNotBlank() && intervalKm != null && riddenKm != null,
-                    onClick = {
-                        onAdd(name, intervalKm!!, riddenKm!!)
-                        adding = false
-                    },
-                ) { Text("加入", color = Palette.Primary) }
-            } else {
-                TextButton(onClick = { adding = true }) { Text("新增項目", color = Palette.Primary) }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { if (adding && statuses.isNotEmpty()) adding = false else onDismiss() }) {
-                Text(if (adding && statuses.isNotEmpty()) "返回" else "關閉", color = Palette.Ink2)
-            }
-        },
-    )
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun PresetChips(selected: String, onPick: (Pair<String, Int>) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Maintenance.PRESETS.forEach { preset ->
-            val on = preset.first == selected
-            Box(
-                Modifier
-                    .heightIn(min = 36.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(if (on) Palette.PrimarySoft else Palette.Well)
-                    .clickable(role = Role.Button) { onPick(preset) }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(preset.first, color = if (on) Palette.Primary else Palette.Ink, fontSize = 14.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
-            }
-        }
     }
 }
 

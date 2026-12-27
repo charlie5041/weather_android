@@ -13,8 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.charlie.weather.data.AppSettings
 import com.charlie.weather.data.AddressGeocoder
 import com.charlie.weather.data.LatLon
-import com.charlie.weather.data.Maintenance
-import com.charlie.weather.data.MaintenanceItem
+import com.charlie.weather.data.GarageData
 import com.charlie.weather.data.Parking
 import com.charlie.weather.data.BackgroundPower
 import com.charlie.weather.data.Track
@@ -268,15 +267,16 @@ fun WeatherApp(
         pendingDelete = null
     }
     val commutePlaces = remember(cities) { Commute.homeAndWork(cities) }
-    // 足跡頁上方：保養提醒（足跡里程自動累計）與停車位置（最近一趟足跡的終點）
-    var maintenanceItems by remember { mutableStateOf(Maintenance.fromJson(AppSettings(context).maintenanceJson)) }
-    fun saveMaintenance(items: List<MaintenanceItem>) {
-        maintenanceItems = items
-        AppSettings(context).maintenanceJson = Maintenance.toJson(items)
+    // 足跡頁上方：愛車（里程表＋足跡、保養、加油）與停車位置（最近一趟足跡的終點）
+    var garage by remember { mutableStateOf(AppSettings(context).garage) }
+    fun saveGarage(data: GarageData) {
+        garage = data
+        AppSettings(context).garage = data
     }
-    LaunchedEffect(journeysVersion) { maintenanceItems = Maintenance.fromJson(AppSettings(context).maintenanceJson) }
-    val maintenance = remember(maintenanceItems, journeys) { Maintenance.statuses(maintenanceItems, journeys) }
-    var showMaintenance by remember { mutableStateOf(false) }
+    // 騎完通知會標記保養項目已通知，重新讀一次
+    LaunchedEffect(journeysVersion) { garage = AppSettings(context).garage }
+    val garageInfo = remember(garage, journeys) { garageSummary(garage, journeys) }
+    var showGarage by rememberSaveable { mutableStateOf(false) }
     var dismissedParking by remember { mutableStateOf(AppSettings(context).dismissedParkingJourney) }
     val parking = remember(journeys, cities, dismissedParking) {
         val homes = cities.filter { it.label == Commute.HOME }.map { LatLon(it.latitude, it.longitude) }
@@ -429,8 +429,11 @@ fun WeatherApp(
                             }
                         },
                         importing = importingGpx,
-                        maintenance = maintenance,
-                        onOpenMaintenance = { showMaintenance = true },
+                        vehicleName = garage.vehicleName,
+                        odometerKm = garageInfo.odometerKm,
+                        averageKmPerLiter = garageInfo.averageKmPerLiter,
+                        maintenance = garageInfo.statuses,
+                        onOpenGarage = { showGarage = true },
                         parking = parking,
                         parkingAddress = parkingAddress,
                         onNavigateParking = { spot -> openMapsUri(context, Parking.navigationUri(spot)) },
@@ -628,6 +631,19 @@ fun WeatherApp(
                 }
             }
             AnimatedVisibility(
+                visible = showGarage,
+                enter = slideInHorizontally { it },
+                exit = slideOutHorizontally { it },
+            ) {
+                GarageScreen(
+                    data = garage,
+                    summary = garageInfo,
+                    onClose = { showGarage = false },
+                    onChange = ::saveGarage,
+                    journeys = journeys,
+                )
+            }
+            AnimatedVisibility(
                 visible = showRide && live != null,
                 enter = slideInVertically { it },
                 exit = slideOutVertically { it },
@@ -732,15 +748,6 @@ fun WeatherApp(
                     dismissButton = { TextButton(onClick = { showBatteryPrompt = false }) { Text("之後再說", color = Palette.Ink2) } },
                 )
             }
-            if (showMaintenance) {
-                MaintenanceDialog(
-                    statuses = maintenance,
-                    onReset = { item -> saveMaintenance(maintenanceItems.map { if (it.id == item.id) Maintenance.reset(it) else it }) },
-                    onDelete = { item -> saveMaintenance(maintenanceItems.filterNot { it.id == item.id }) },
-                    onAdd = { name, interval, start -> saveMaintenance(maintenanceItems + Maintenance.create(name, interval, start)) },
-                    onDismiss = { showMaintenance = false },
-                )
-            }
             savedJourney?.let { j ->
                 JourneySavedDialog(
                     journey = j,
@@ -818,6 +825,7 @@ fun WeatherApp(
         BackHandler(enabled = showPlaceEditor) { showPlaceEditor = false }
         BackHandler(enabled = routeRequest != null) { routeRequest = null }
         BackHandler(enabled = openJourneyId != null) { openJourneyId = null }
+        BackHandler(enabled = showGarage) { showGarage = false }
         BackHandler(enabled = showRide) { showRide = false }
         BackHandler(enabled = showSetup && !showPlaceEditor) { showSetup = false }
     }
