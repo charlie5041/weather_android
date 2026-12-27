@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * 一個保養項目：每 [intervalKm] 公里一次，從 [since]（上次保養，epoch 毫秒）起算，
@@ -21,16 +22,71 @@ data class MaintenanceItem(
     val startKm: Double = 0.0,
     val notifiedSince: Long = 0,
     val lastOdoKm: Double? = null,
-)
+    /** 每幾天一次（0＝不用時間算）；[intervalKm] 是 0 時只看天數，例如輪胎打氣每 7 天 */
+    val intervalDays: Int = 0,
+    /** 天數從這天起算；null 時用 [since]（新增時填「上次是幾天前」才會不同） */
+    val lastDoneAt: Long? = null,
+) {
+    val byKm: Boolean get() = intervalKm > 0
+    val byDays: Boolean get() = intervalDays > 0
 
-/** 一個保養項目目前的狀況 */
-data class MaintenanceStatus(val item: MaintenanceItem, val riddenKm: Double) {
-    val remainingKm: Double get() = item.intervalKm - riddenKm
-    val due: Boolean get() = remainingKm <= 0
-    /** 剩不到一成（至少 100 公里）就提早提醒 */
-    val soon: Boolean get() = !due && remainingKm <= max(100.0, item.intervalKm * 0.1)
-    val fraction: Double get() = (riddenKm / item.intervalKm).coerceIn(0.0, 1.0)
+    /** 例：每 3,000 公里 · 90 天、每 7 天 */
+    val intervalLabel: String
+        get() = "每 " + listOfNotNull(
+            if (byKm) "%,d 公里".format(java.util.Locale.US, intervalKm) else null,
+            if (byDays) "$intervalDays 天" else null,
+        ).joinToString(" · ")
 }
+
+/** 一個保養項目目前的狀況：里程和天數哪個先到就算哪個 */
+data class MaintenanceStatus(val item: MaintenanceItem, val riddenKm: Double, val now: Long = System.currentTimeMillis()) {
+    val remainingKm: Double get() = item.intervalKm - riddenKm
+    val elapsedDays: Double get() = ((now - (item.lastDoneAt ?: item.since)) / DAY_MS).coerceAtLeast(0.0)
+    val remainingDays: Double get() = item.intervalDays - elapsedDays
+
+    private val kmFraction: Double get() = if (item.byKm) riddenKm / item.intervalKm else 0.0
+    private val dayFraction: Double get() = if (item.byDays) elapsedDays / item.intervalDays else 0.0
+
+    /** 用掉的比例（可以超過 1），排序用 */
+    val usage: Double get() = max(kmFraction, dayFraction)
+
+    /** 天數比里程先到（畫面顯示天數） */
+    val daysFirst: Boolean get() = item.byDays && (!item.byKm || dayFraction >= kmFraction)
+
+    val due: Boolean get() = (item.byKm && remainingKm <= 0) || (item.byDays && remainingDays <= 0)
+
+    /** 剩不到一成（里程至少 100 公里、天數至少 1 天）就提早提醒 */
+    val soon: Boolean
+        get() = !due && (
+            (item.byKm && remainingKm <= max(100.0, item.intervalKm * 0.1)) ||
+                (item.byDays && remainingDays <= max(1.0, item.intervalDays * 0.1))
+            )
+    val fraction: Double get() = usage.coerceIn(0.0, 1.0)
+
+    /** 剩幾天（無條件進位） */
+    val daysLeft: Int get() = kotlin.math.ceil(remainingDays).toInt()
+
+    /** 例：剩 346 公里、剩 4 天、超過 120 公里、超過 2 天、今天到期 */
+    val remainingLabel: String
+        get() = when {
+            daysFirst && remainingDays > 0 -> "剩 $daysLeft 天"
+            daysFirst && -remainingDays < 1 -> "今天到期"
+            daysFirst -> "超過 ${(-remainingDays).toInt()} 天"
+            remainingKm > 0 -> "剩 %,d 公里".format(java.util.Locale.US, remainingKm.roundToInt())
+            else -> "超過 %,d 公里".format(java.util.Locale.US, (-remainingKm).roundToInt())
+        }
+
+    /** 例：已騎 654、已過 3 天 */
+    val progressLabel: String
+        get() = if (daysFirst) "已過 ${elapsedDays.toInt()} 天" else "已騎 %,d".format(java.util.Locale.US, riddenKm.roundToInt())
+
+    companion object {
+        const val DAY_MS = 24 * 60 * 60 * 1000.0
+    }
+}
+
+/** 新增保養項目時可選的常見項目：里程、天數週期（0＝不用） */
+data class MaintenancePreset(val name: String, val km: Int, val days: Int = 0)
 
 /**
  * 保養提醒：用足跡的里程自動累計，不用自己抄里程表。
@@ -40,16 +96,18 @@ object Maintenance {
     /** 平均時速低於這個的足跡不算（走路、爬山） */
     const val MIN_AVERAGE_KMH = 12.0
 
-    /** 新增時可選的項目與常見的間隔（公里）；間隔可以自己改 */
+    /** 新增時可選的項目與常見的間隔；間隔可以自己改 */
     val PRESETS = listOf(
-        "機油" to 1_000,
-        "齒輪油" to 3_000,
-        "空氣濾清器" to 5_000,
-        "煞車皮" to 8_000,
-        "輪胎" to 15_000,
-        "洗鏈條" to 1_000,
-        "火星塞" to 10_000,
-        "傳動皮帶" to 15_000,
+        MaintenancePreset("機油", 1_000, 90),
+        MaintenancePreset("輪胎打氣", 0, 7),
+        MaintenancePreset("齒輪油", 3_000),
+        MaintenancePreset("空氣濾清器", 5_000),
+        MaintenancePreset("煞車皮", 8_000),
+        MaintenancePreset("輪胎", 15_000),
+        MaintenancePreset("洗鏈條", 1_000),
+        MaintenancePreset("火星塞", 10_000),
+        MaintenancePreset("傳動皮帶", 15_000),
+        MaintenancePreset("電瓶", 0, 730),
     )
 
     fun counts(journey: Journey): Boolean = journey.averageKmh >= MIN_AVERAGE_KMH
@@ -67,22 +125,40 @@ object Maintenance {
         return if (odometerKm != null && last != null) (odometerKm - last).coerceAtLeast(0.0) else footprintKm(item, journeys)
     }
 
-    /** 依剩餘里程排序（最該保養的在前） */
-    fun statuses(items: List<MaintenanceItem>, journeys: List<Journey>, odometerKm: Double? = null): List<MaintenanceStatus> =
-        items.map { MaintenanceStatus(it, riddenKm(it, journeys, odometerKm)) }.sortedBy { it.remainingKm }
+    /** 依用掉的比例排序（最該保養的在前；里程和天數哪個先到算哪個） */
+    fun statuses(
+        items: List<MaintenanceItem>,
+        journeys: List<Journey>,
+        odometerKm: Double? = null,
+        now: Long = System.currentTimeMillis(),
+    ): List<MaintenanceStatus> =
+        items.map { MaintenanceStatus(it, riddenKm(it, journeys, odometerKm), now) }.sortedByDescending { it.usage }
 
-    /** 新增項目；[startKm] 是「上次換到現在大約騎了幾公里」，有里程表時換算成上次保養的讀數 */
-    fun create(name: String, intervalKm: Int, startKm: Double, now: Long = System.currentTimeMillis(), odometerKm: Double? = null): MaintenanceItem {
-        val ridden = startKm.coerceAtLeast(0.0)
+    /**
+     * 新增項目；[startKm] 是「上次換到現在大約騎了幾公里」，有里程表時換算成上次保養的讀數。
+     * [daysAgo] 是上次做是幾天前（有天數週期時才用）。
+     */
+    fun create(
+        name: String,
+        intervalKm: Int,
+        startKm: Double,
+        now: Long = System.currentTimeMillis(),
+        odometerKm: Double? = null,
+        intervalDays: Int = 0,
+        daysAgo: Int = 0,
+    ): MaintenanceItem {
+        val ridden = if (intervalKm > 0) startKm.coerceAtLeast(0.0) else 0.0
         return MaintenanceItem(
-            UUID.randomUUID().toString(), name.trim(), intervalKm, now, ridden,
+            UUID.randomUUID().toString(), name.trim(), intervalKm.coerceAtLeast(0), now, ridden,
             lastOdoKm = odometerKm?.let { it - ridden },
+            intervalDays = intervalDays.coerceAtLeast(0),
+            lastDoneAt = if (daysAgo > 0) now - daysAgo * MaintenanceStatus.DAY_MS.toLong() else null,
         )
     }
 
     /** 剛保養完：從現在（或 [odometerKm] 這個讀數）重新算 */
     fun reset(item: MaintenanceItem, now: Long = System.currentTimeMillis(), odometerKm: Double? = null) =
-        item.copy(since = now, startKm = 0.0, notifiedSince = 0, lastOdoKm = odometerKm)
+        item.copy(since = now, startKm = 0.0, notifiedSince = 0, lastOdoKm = odometerKm, lastDoneAt = null)
 
     /**
      * 第一次對上里程表：還沒有 [MaintenanceItem.lastOdoKm] 的項目，用「足跡算出的已騎」換成里程表讀數，
@@ -110,7 +186,11 @@ object Maintenance {
                     .put("since", i.since)
                     .put("startKm", i.startKm)
                     .put("notifiedSince", i.notifiedSince)
-                    .apply { i.lastOdoKm?.let { put("lastOdoKm", it) } },
+                    .put("intervalDays", i.intervalDays)
+                    .apply {
+                        i.lastOdoKm?.let { put("lastOdoKm", it) }
+                        i.lastDoneAt?.let { put("lastDoneAt", it) }
+                    },
             )
         }
     }.toString()
@@ -120,7 +200,9 @@ object Maintenance {
         val arr = runCatching { JSONArray(json) }.getOrNull() ?: return emptyList()
         return (0 until arr.length()).mapNotNull { idx ->
             val o = arr.optJSONObject(idx) ?: return@mapNotNull null
-            val interval = o.optInt("intervalKm", 0).takeIf { it > 0 } ?: return@mapNotNull null
+            val interval = o.optInt("intervalKm", 0).coerceAtLeast(0)
+            val days = o.optInt("intervalDays", 0).coerceAtLeast(0)
+            if (interval == 0 && days == 0) return@mapNotNull null
             MaintenanceItem(
                 id = o.optString("id").ifEmpty { UUID.randomUUID().toString() },
                 name = o.optString("name").ifEmpty { return@mapNotNull null },
@@ -129,6 +211,8 @@ object Maintenance {
                 startKm = o.optDouble("startKm", 0.0).takeUnless { it.isNaN() } ?: 0.0,
                 notifiedSince = o.optLong("notifiedSince"),
                 lastOdoKm = o.optDouble("lastOdoKm", Double.NaN).takeUnless { it.isNaN() },
+                intervalDays = days,
+                lastDoneAt = if (o.has("lastDoneAt")) o.optLong("lastDoneAt") else null,
             )
         }
     }

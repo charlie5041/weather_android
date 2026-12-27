@@ -934,7 +934,6 @@ class RideService : Service() {
         private const val ID_CAMERA = 5003
         private const val ID_REPORT = 5004
         private const val ID_JOURNEY = 5005
-        private const val ID_MAINTENANCE = 5099
 
         /** 足跡的定位點每隔這麼久寫入檔案一次 */
         private const val FLUSH_MS = 30_000L
@@ -1017,17 +1016,7 @@ class RideService : Service() {
 
         /** 「足跡已儲存」等結束後的通知；服務停止後才呼叫，只用 application context */
         /** 這一趟騎完後有保養項目到期（每一輪只通知一次） */
-        private suspend fun checkMaintenance(app: Context, store: JourneyStore) {
-            val settings = AppSettings(app)
-            val items = Maintenance.fromJson(settings.maintenanceJson).takeIf { it.isNotEmpty() } ?: return
-            val journeys = store.list()
-            val odometer = Garage.odometerKm(Garage.odometerFromJson(settings.odometerJson), journeys)
-            val due = Maintenance.toNotify(Maintenance.statuses(items, journeys, odometer))
-            if (due.isEmpty()) return
-            settings.maintenanceJson = Maintenance.toJson(Maintenance.markNotified(items, due.map { it.item }))
-            val names = due.joinToString("、") { it.item.name }
-            savedNotice(app, "${names}該保養了", "已經超過設定的里程，換好後到足跡 → 愛車記一筆保養，就會重新計算", ID_MAINTENANCE)
-        }
+        private suspend fun checkMaintenance(app: Context, store: JourneyStore) = MaintenanceReminder.check(app, store.list())
 
         private fun savedNotice(app: Context, title: String, text: String, id: Int = ID_JOURNEY) {
             try {

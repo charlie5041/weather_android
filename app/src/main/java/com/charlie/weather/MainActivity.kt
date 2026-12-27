@@ -39,6 +39,7 @@ class MainActivity : ComponentActivity() {
         Units.load(this)
         WeatherNotifier.createChannels(this)
         WeatherSyncWorker.schedule(this)
+        com.charlie.weather.sync.MaintenanceReminder.schedule(this)
         if (savedInstanceState == null) {
             sharedText = sharedTextOf(intent)
             openFavoriteIfAsked(intent)

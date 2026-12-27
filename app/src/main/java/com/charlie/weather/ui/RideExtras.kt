@@ -154,8 +154,8 @@ internal fun YearStatsCard(stats: YearStats) {
 }
 
 private fun remainingText(s: MaintenanceStatus): String = when {
-    s.due -> "${s.item.name}該換了"
-    else -> "${s.item.name}再 %,d 公里".format(Locale.US, s.remainingKm.roundToInt())
+    s.due -> "${s.item.name}到期了"
+    else -> "${s.item.name}${s.remainingLabel}"
 }
 
 /**
