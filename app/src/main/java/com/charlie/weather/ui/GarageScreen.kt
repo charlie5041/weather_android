@@ -55,6 +55,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,8 +73,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathParser
-import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -300,7 +300,7 @@ fun GarageScreen(
                     is GarageSheet.Item -> {
                         val status = summary.statuses.firstOrNull { it.item.id == current.itemId }
                         if (status == null) {
-                            sheet = null
+                            LaunchedEffect(current) { sheet = null }
                         } else {
                             ItemSheet(
                                 status = status,
@@ -1212,8 +1212,6 @@ internal fun ExpenseForm(
             )
         }
     }
-    // 費用通常不看里程，不問；odometerKm 留著以後要用
-    odometerKm.hashCode()
 }
 
 /** 一個保養項目：進度、上次保養、記一筆保養、改名稱或間隔、刪除 */
@@ -1352,17 +1350,21 @@ internal fun money(v: Int): String = "$%,d".format(Locale.US, v)
 
 private fun dayLabel(time: Long, today: LocalDate, zone: ZoneId, withWeekday: Boolean = false): String {
     val d = Instant.ofEpochMilli(time).atZone(zone).toLocalDate()
-    val base = when (d) {
+    val md = if (d.year == today.year) "${d.monthValue}/${d.dayOfMonth}" else "${d.year}/${d.monthValue}/${d.dayOfMonth}"
+    val rel = when (d) {
         today -> "今天"
         today.minusDays(1) -> "昨天"
-        else -> if (d.year == today.year) "${d.monthValue}/${d.dayOfMonth}" else "${d.year}/${d.monthValue}/${d.dayOfMonth}"
+        else -> null
     }
-    return if (withWeekday) "$base ${d.monthValue}/${d.dayOfMonth} ${weekdayLabel(d.dayOfWeek)}".replace("${d.monthValue}/${d.dayOfMonth} ${d.monthValue}/${d.dayOfMonth}", "${d.monthValue}/${d.dayOfMonth}") else base
+    return when {
+        withWeekday -> listOfNotNull(rel, md, weekdayLabel(d.dayOfWeek)).joinToString(" ")
+        else -> rel ?: md
+    }
 }
 
 private fun pathIcon(name: String, pathData: String): ImageVector =
     ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
-        addPath(PathParser().parsePathString(pathData).toNodes(), fill = SolidColor(Color.Black))
+        addPath(addPathNodes(pathData), fill = SolidColor(Color.Black))
     }.build()
 
 /** Material Symbols「local_gas_station」（Apache 2.0） */

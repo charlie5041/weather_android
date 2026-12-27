@@ -204,6 +204,9 @@ class ScreenshotTest {
             onOpen = {},
             onDelete = {},
             onOpenSettings = {},
+            vehicleName = "Z650",
+            odometerKm = 26_969.0,
+            averageKmPerLiter = 22.1,
             maintenance = com.charlie.weather.data.Maintenance.statuses(listOf(oil, tyre), sampleJourneys),
             parking = com.charlie.weather.data.ParkingSpot(
                 latest.id,
@@ -214,6 +217,76 @@ class ScreenshotTest {
             today = LocalDate.of(2026, 10, 22),
             zone = ZoneOffset.ofHours(8),
         )
+    }
+
+    private val tpe = ZoneOffset.ofHours(8)
+    private fun tpeMs(m: Int, d: Int, h: Int = 9) = java.time.LocalDateTime.of(2026, m, d, h, 0).toInstant(tpe).toEpochMilli()
+
+    private fun sampleGarage(): com.charlie.weather.data.GarageData {
+        fun fuel(id: String, m: Int, d: Int, odo: Double, l: Double, cost: Int, full: Boolean = true) = com.charlie.weather.data.CarRecord(
+            id, com.charlie.weather.data.RecordKind.FUEL, tpeMs(m, d), odo, cost, l, 32.7, "95", full,
+        )
+        val records = listOf(
+            fuel("f5", 12, 24, 26_935.0, 8.2, 268),
+            com.charlie.weather.data.CarRecord("s1", com.charlie.weather.data.RecordKind.SERVICE, tpeMs(12, 20), 26_780.0, 1350, items = listOf("機油"), note = "大眾車業"),
+            com.charlie.weather.data.CarRecord("e1", com.charlie.weather.data.RecordKind.EXPENSE, tpeMs(12, 15), cost = 40, category = "停車", note = "信義區"),
+            fuel("f4", 12, 10, 26_758.0, 7.9, 258),
+            fuel("f3", 12, 2, 26_578.0, 3.0, 97, full = false),
+            fuel("f2", 11, 26, 26_520.0, 8.1, 283),
+            fuel("f1", 11, 12, 26_340.0, 8.0, 262),
+        )
+        val items = listOf(
+            com.charlie.weather.data.MaintenanceItem("brake", "煞車皮", 8000, tpeMs(3, 1), lastOdoKm = 18_849.0),
+            com.charlie.weather.data.MaintenanceItem("chain", "洗鏈條", 1000, tpeMs(12, 1), lastOdoKm = 26_315.0),
+            com.charlie.weather.data.MaintenanceItem("oil", "機油", 3000, tpeMs(12, 20), lastOdoKm = 26_780.0),
+            com.charlie.weather.data.MaintenanceItem("tyre", "輪胎", 10000, tpeMs(5, 1), lastOdoKm = 20_166.0),
+        )
+        return com.charlie.weather.data.GarageData("Z650", com.charlie.weather.data.Odometer(26_935.0, tpeMs(12, 24)), items, records)
+    }
+
+    private fun garageShot(name: String, tab: GarageTab) = capture(name) {
+        val data = sampleGarage()
+        GarageScreen(
+            data = data,
+            summary = garageSummary(data, emptyList()),
+            onClose = {},
+            onChange = {},
+            journeys = emptyList(),
+            initialTab = tab,
+            today = LocalDate.of(2026, 12, 27),
+            zone = tpe,
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h1200dp-xhdpi")
+    fun garageMaintenance() = garageShot("25_garage_maintenance", GarageTab.MAINTENANCE)
+
+    @Test
+    @Config(qualifiers = "w400dp-h1300dp-xhdpi")
+    fun garageRecords() = garageShot("26_garage_records", GarageTab.RECORDS)
+
+    @Test
+    @Config(qualifiers = "w400dp-h1250dp-xhdpi")
+    fun garageCosts() = garageShot("27_garage_costs", GarageTab.COSTS)
+
+    @Test
+    @Config(qualifiers = "w400dp-h1100dp-xhdpi")
+    fun garageForms() = capture("28_garage_forms") {
+        val data = sampleGarage()
+        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.White).padding(top = 16.dp)) {
+            AddRecordMenu(onPick = {}, onOdometer = {})
+            FuelForm(
+                initial = null,
+                odometerKm = 26_969.0,
+                lastFuel = "95",
+                lastPrice = { com.charlie.weather.data.Garage.lastPrice(data.records, it) },
+                today = LocalDate.of(2026, 12, 27),
+                zone = tpe,
+                onSave = {},
+                onDelete = null,
+            )
+        }
     }
 
     @Test
