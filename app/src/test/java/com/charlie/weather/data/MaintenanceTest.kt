@@ -50,10 +50,45 @@ class MaintenanceTest {
     }
 
     @Test
+    fun daysOnlyItemDueAfterIntervalAndResetRestarts() {
+        val air = Maintenance.create("輪胎打氣", 0, 0.0, now = 10 * day, intervalDays = 7, daysAgo = 3)
+        val at = { t: Long -> Maintenance.statuses(listOf(air), emptyList(), now = t).single() }
+        // 3 天前打過氣，今天：剩 4 天
+        assertEquals(4, at(10 * day).daysLeft)
+        assertEquals("剩 4 天", at(10 * day).remainingLabel)
+        assertFalse(at(10 * day).due)
+        assertTrue(at(13 * day + hour).soon)
+        assertTrue(at(14 * day).due)
+        assertEquals("今天到期", at(14 * day).remainingLabel)
+        assertEquals("超過 2 天", at(16 * day + hour).remainingLabel)
+        assertEquals("每 7 天", air.intervalLabel)
+        // 只看天數：騎多遠都不影響
+        assertFalse(Maintenance.statuses(listOf(air), listOf(journey("r", 11 * day, 500.0, 300)), now = 11 * day).single().due)
+
+        val reset = Maintenance.reset(air, now = 16 * day)
+        assertEquals(7, Maintenance.statuses(listOf(reset), emptyList(), now = 16 * day).single().daysLeft)
+    }
+
+    @Test
+    fun kmAndDaysWhicheverComesFirst() {
+        val oil = MaintenanceItem("oil", "機油", 1000, since = 0, intervalDays = 90)
+        val rides = listOf(journey("r", day, 200.0, 240))
+        // 騎了 200（兩成），過了 60 天（六成多）：天數先到，顯示天數
+        val s = Maintenance.statuses(listOf(oil), rides, now = 60 * day).single()
+        assertTrue(s.daysFirst)
+        assertEquals("剩 30 天", s.remainingLabel)
+        assertEquals("每 1,000 公里 · 90 天", oil.intervalLabel)
+        // 最該保養的排前面
+        val tyre = MaintenanceItem("tyre", "輪胎", 10_000, since = 0, startKm = 9_900.0)
+        assertEquals("tyre", Maintenance.statuses(listOf(oil, tyre), rides, now = 60 * day).first().item.id)
+    }
+
+    @Test
     fun jsonRoundTrip() {
         val items = listOf(
             MaintenanceItem("a", "機油", 1000, 123L, 45.5, 0),
             MaintenanceItem("b", "輪胎", 15000, 456L, 0.0, 456L),
+            MaintenanceItem("c", "輪胎打氣", 0, 789L, intervalDays = 7, lastDoneAt = 700L),
         )
         assertEquals(items, Maintenance.fromJson(Maintenance.toJson(items)))
         assertTrue(Maintenance.fromJson(null).isEmpty())

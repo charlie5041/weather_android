@@ -240,6 +240,8 @@ class ScreenshotTest {
             com.charlie.weather.data.MaintenanceItem("chain", "洗鏈條", 1000, tpeMs(12, 1), lastOdoKm = 26_315.0),
             com.charlie.weather.data.MaintenanceItem("oil", "機油", 3000, tpeMs(12, 20), lastOdoKm = 26_780.0),
             com.charlie.weather.data.MaintenanceItem("tyre", "輪胎", 10000, tpeMs(5, 1), lastOdoKm = 20_166.0),
+            com.charlie.weather.data.MaintenanceItem("air", "輪胎打氣", 0, tpeMs(12, 24), intervalDays = 7),
+            com.charlie.weather.data.MaintenanceItem("oil2", "齒輪油", 3000, tpeMs(10, 1), lastOdoKm = 25_000.0, intervalDays = 180),
         )
         return com.charlie.weather.data.GarageData("Z650", com.charlie.weather.data.Odometer(26_935.0, tpeMs(12, 24)), items, records)
     }
@@ -248,7 +250,7 @@ class ScreenshotTest {
         val data = sampleGarage()
         GarageScreen(
             data = data,
-            summary = garageSummary(data, emptyList()),
+            summary = garageSummary(data, emptyList(), now = tpeMs(12, 27, 10)),
             onClose = {},
             onChange = {},
             journeys = emptyList(),

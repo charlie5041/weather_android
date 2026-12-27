@@ -129,13 +129,13 @@ data class GarageSummary(
     val fuelCostPerKm: Double?,
 )
 
-fun garageSummary(data: GarageData, journeys: List<com.charlie.weather.data.Journey>): GarageSummary {
+fun garageSummary(data: GarageData, journeys: List<com.charlie.weather.data.Journey>, now: Long = System.currentTimeMillis()): GarageSummary {
     val odo = Garage.odometerKm(data, journeys)
     val economy = Garage.economy(data.records)
     return GarageSummary(
         odometerKm = odo,
         sinceKm = data.odometer?.let { Garage.sinceKm(it, journeys) },
-        statuses = Maintenance.statuses(data.items, journeys, odo),
+        statuses = Maintenance.statuses(data.items, journeys, odo, now),
         economy = economy,
         averageKmPerLiter = Garage.averageKmPerLiter(economy),
         fuelCostPerKm = Garage.fuelCostPerKm(economy),
@@ -307,6 +307,11 @@ fun GarageScreen(
                                 lastService = data.records.firstOrNull { it.kind == RecordKind.SERVICE && status.item.name in it.items },
                                 zone = zone,
                                 onServiced = { sheet = GarageSheet.Service(null, setOf(status.item.id)) },
+                                onResetOnly = {
+                                    val odo = summary.odometerKm
+                                    onChange(data.copy(items = data.items.map { if (it.id == status.item.id) Maintenance.reset(it, odometerKm = odo) else it }))
+                                    sheet = null
+                                },
                                 onSave = { updated ->
                                     onChange(data.copy(items = data.items.map { if (it.id == updated.id) updated else it }))
                                     sheet = null
@@ -317,8 +322,14 @@ fun GarageScreen(
                     }
                     GarageSheet.NewItem -> NewItemForm(
                         existing = data.items.map { it.name }.toSet(),
-                        onAdd = { name, interval, ridden ->
-                            onChange(data.copy(items = data.items + Maintenance.create(name, interval, ridden, odometerKm = summary.odometerKm)))
+                        onAdd = { name, interval, days, ridden, daysAgo ->
+                            onChange(
+                                data.copy(
+                                    items = data.items + Maintenance.create(
+                                        name, interval, ridden, odometerKm = summary.odometerKm, intervalDays = days, daysAgo = daysAgo,
+                                    ),
+                                ),
+                            )
                             sheet = null
                         },
                     )
@@ -493,10 +504,15 @@ private fun GarageTiles(summary: GarageSummary, monthTotal: Int) {
             label = top?.item?.name?.let { "下次$it" } ?: "保養",
             value = when {
                 top == null -> "--"
-                top.due -> "該換了"
+                top.due -> "到期了"
+                top.daysFirst -> "${top.daysLeft}"
                 else -> "%,d".format(Locale.US, top.remainingKm.roundToInt())
             },
-            unit = if (top != null && !top.due) "公里" else "",
+            unit = when {
+                top == null || top.due -> ""
+                top.daysFirst -> "天"
+                else -> "公里"
+            },
             color = when {
                 top == null -> Palette.Ink3
                 top.due -> Palette.DangerInk
@@ -639,13 +655,13 @@ private fun MaintenanceRow(s: MaintenanceStatus, onClick: () -> Unit) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(s.item.name, color = Palette.Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("每 %,d 公里".format(Locale.US, s.item.intervalKm), color = Palette.Ink2, fontSize = 13.sp)
+                Text(s.item.intervalLabel, color = Palette.Ink2, fontSize = 13.sp)
             }
             ProgressBar(s.fraction.toFloat(), statusColor(s))
             Row {
-                Text("已騎 %,d".format(Locale.US, s.riddenKm.roundToInt()), color = Palette.Ink2, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                Text(s.progressLabel, color = Palette.Ink2, fontSize = 13.sp, modifier = Modifier.weight(1f))
                 Text(
-                    if (s.due) "超過 %,d 公里".format(Locale.US, (-s.remainingKm).roundToInt()) else "剩 %,d 公里".format(Locale.US, s.remainingKm.roundToInt()),
+                    s.remainingLabel,
                     color = when {
                         s.due -> Palette.DangerInk
                         s.soon -> Palette.Warn
@@ -1214,37 +1230,39 @@ internal fun ExpenseForm(
     }
 }
 
-/** 一個保養項目：進度、上次保養、記一筆保養、改名稱或間隔、刪除 */
+/** 一個保養項目：進度、上次保養、記一筆保養（或只重新計算）、改名稱或週期、刪除 */
 @Composable
 private fun ItemSheet(
     status: MaintenanceStatus,
     lastService: CarRecord?,
     zone: ZoneId,
     onServiced: () -> Unit,
+    onResetOnly: () -> Unit,
     onSave: (MaintenanceItem) -> Unit,
     onDelete: () -> Unit,
 ) {
     val item = status.item
     var name by remember { mutableStateOf(item.name) }
     var interval by remember { mutableStateOf(item.intervalKm.toString()) }
+    var days by remember { mutableStateOf(item.intervalDays.toString()) }
     Column {
-        SheetTitle(item.name, "每 %,d 公里".format(Locale.US, item.intervalKm))
+        SheetTitle(item.name, item.intervalLabel)
         FormColumn {
             ProgressBar(status.fraction.toFloat(), statusColor(status))
             Text(
-                buildString {
-                    append("已騎 %,d 公里，".format(Locale.US, status.riddenKm.roundToInt()))
-                    append(if (status.due) "超過 %,d 公里".format(Locale.US, (-status.remainingKm).roundToInt()) else "還剩 %,d 公里".format(Locale.US, status.remainingKm.roundToInt()))
-                },
+                listOfNotNull(
+                    if (item.byKm) "已騎 %,d 公里".format(Locale.US, status.riddenKm.roundToInt()) else null,
+                    if (item.byDays) "已過 ${status.elapsedDays.toInt()} 天" else null,
+                ).joinToString("、") + "，" + status.remainingLabel,
                 color = if (status.due) Palette.DangerInk else Palette.Ink,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
             )
-            val since = Instant.ofEpochMilli(item.since).atZone(zone)
+            val start = Instant.ofEpochMilli(item.lastDoneAt ?: item.since).atZone(zone)
             Text(
                 buildString {
-                    append("從 ${since.year}/${since.monthValue}/${since.dayOfMonth} 開始算")
-                    item.lastOdoKm?.let { append("（里程 %,d）".format(Locale.US, it.roundToInt())) }
+                    append("從 ${start.year}/${start.monthValue}/${start.dayOfMonth} 開始算")
+                    if (item.byKm) item.lastOdoKm?.let { append("（里程 %,d）".format(Locale.US, it.roundToInt())) }
                     lastService?.let { r ->
                         val t = Instant.ofEpochMilli(r.time).atZone(zone)
                         append("。上次保養紀錄 ${t.monthValue}/${t.dayOfMonth}")
@@ -1268,16 +1286,26 @@ private fun ItemSheet(
                     .clickable(role = Role.Button, onClick = onServiced)
                     .padding(vertical = 14.dp),
             )
+            // 打氣、檢查這種不花錢的項目，不用每次都記一筆
+            TextButton(onClick = onResetOnly, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text("做好了，只重新計算（不記紀錄）", color = Palette.Primary, fontSize = 15.sp)
+            }
             HorizontalDivider(color = Palette.Divider)
             OutlinedTextField(name, { name = it.take(20) }, label = { Text("項目名稱") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            NumberField(interval, { interval = it }, "每幾公里一次", "公里", decimal = false)
-            val km = interval.toIntOrNull()?.takeIf { it > 0 }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                NumberField(interval, { interval = it }, "每幾公里", "公里", decimal = false, modifier = Modifier.weight(1f))
+                NumberField(days, { days = it }, "每幾天", "天", decimal = false, modifier = Modifier.weight(1f))
+            }
+            Text("填 0 表示不用那一種算；兩種都填時哪個先到就提醒。", color = Palette.Ink2, fontSize = 13.sp)
+            val km = interval.toIntOrNull()?.takeIf { it >= 0 }
+            val d = days.toIntOrNull()?.takeIf { it >= 0 }
+            val valid = name.isNotBlank() && km != null && d != null && (km > 0 || d > 0)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onDelete, modifier = Modifier.heightIn(min = 48.dp)) { Text("刪除這個提醒", color = Palette.DangerInk, fontSize = 16.sp) }
                 Spacer(Modifier.weight(1f))
                 TextButton(
-                    enabled = name.isNotBlank() && km != null && (name.trim() != item.name || km != item.intervalKm),
-                    onClick = { onSave(item.copy(name = name.trim(), intervalKm = km!!)) },
+                    enabled = valid && (name.trim() != item.name || km != item.intervalKm || d != item.intervalDays),
+                    onClick = { onSave(item.copy(name = name.trim(), intervalKm = km!!, intervalDays = d!!)) },
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) { Text("儲存修改", fontSize = 16.sp) }
             }
@@ -1286,25 +1314,40 @@ private fun ItemSheet(
 }
 
 @Composable
-private fun NewItemForm(existing: Set<String>, onAdd: (String, Int, Double) -> Unit) {
-    val first = Maintenance.PRESETS.firstOrNull { it.first !in existing } ?: Maintenance.PRESETS.first()
-    var name by remember { mutableStateOf(first.first) }
-    var interval by remember { mutableStateOf(first.second.toString()) }
+private fun NewItemForm(existing: Set<String>, onAdd: (name: String, km: Int, days: Int, ridden: Double, daysAgo: Int) -> Unit) {
+    val presets = Maintenance.PRESETS.filter { it.name !in existing }
+    val first = presets.firstOrNull() ?: Maintenance.PRESETS.first()
+    var name by remember { mutableStateOf(first.name) }
+    var interval by remember { mutableStateOf(first.km.toString()) }
+    var days by remember { mutableStateOf(first.days.toString()) }
     var ridden by remember { mutableStateOf("0") }
+    var daysAgo by remember { mutableStateOf("0") }
     Column {
         SheetTitle("新增保養項目")
         FormColumn {
-            ChoiceChips(Maintenance.PRESETS.filter { it.first !in existing }, { it.first == name }, { it.first }) { p ->
-                name = p.first
-                interval = p.second.toString()
+            ChoiceChips(presets, { it.name == name }, { it.name }) { p ->
+                name = p.name
+                interval = p.km.toString()
+                days = p.days.toString()
             }
             OutlinedTextField(name, { name = it.take(20) }, label = { Text("項目") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            NumberField(interval, { interval = it }, "每幾公里一次", "公里", decimal = false)
-            NumberField(ridden, { ridden = it }, "上次換到現在大約騎了幾公里", "公里", decimal = false)
-            Text("剛換好就填 0。", color = Palette.Ink2, fontSize = 13.sp)
-            val km = interval.toIntOrNull()?.takeIf { it > 0 }
-            val r = ridden.toDoubleOrNull()?.takeIf { it >= 0 }
-            SaveRow(enabled = name.isNotBlank() && km != null && r != null, onSave = { onAdd(name, km!!, r!!) }, onDelete = null)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                NumberField(interval, { interval = it }, "每幾公里", "公里", decimal = false, modifier = Modifier.weight(1f))
+                NumberField(days, { days = it }, "每幾天", "天", decimal = false, modifier = Modifier.weight(1f))
+            }
+            Text("填 0 表示不用那一種算；兩種都填時哪個先到就提醒。天數到期時，沒騎車也會通知。", color = Palette.Ink2, fontSize = 13.sp, lineHeight = 18.sp)
+            val km = interval.toIntOrNull()?.takeIf { it >= 0 }
+            val d = days.toIntOrNull()?.takeIf { it >= 0 }
+            if ((km ?: 0) > 0) NumberField(ridden, { ridden = it }, "上次換到現在大約騎了幾公里", "公里", decimal = false)
+            if ((d ?: 0) > 0) NumberField(daysAgo, { daysAgo = it }, "上次是幾天前", "天前", decimal = false)
+            Text("剛做好就填 0。", color = Palette.Ink2, fontSize = 13.sp)
+            val r = ridden.toDoubleOrNull()?.takeIf { it >= 0 } ?: 0.0
+            val ago = daysAgo.toIntOrNull()?.takeIf { it >= 0 } ?: 0
+            SaveRow(
+                enabled = name.isNotBlank() && km != null && d != null && (km > 0 || d > 0),
+                onSave = { onAdd(name, km!!, d!!, r, ago) },
+                onDelete = null,
+            )
         }
     }
 }
