@@ -119,7 +119,7 @@ private sealed interface GarageSheet {
 }
 
 /** 算好給畫面用的數字 */
-internal data class GarageSummary(
+data class GarageSummary(
     val odometerKm: Double?,
     /** 最後一次填里程之後足跡加上的公里數；沒設定里程表時為 null */
     val sinceKm: Double?,
@@ -129,7 +129,7 @@ internal data class GarageSummary(
     val fuelCostPerKm: Double?,
 )
 
-internal fun garageSummary(data: GarageData, journeys: List<com.charlie.weather.data.Journey>): GarageSummary {
+fun garageSummary(data: GarageData, journeys: List<com.charlie.weather.data.Journey>): GarageSummary {
     val odo = Garage.odometerKm(data, journeys)
     val economy = Garage.economy(data.records)
     return GarageSummary(
