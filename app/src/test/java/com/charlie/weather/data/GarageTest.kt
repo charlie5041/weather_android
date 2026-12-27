@@ -75,18 +75,19 @@ class GarageTest {
             fuel("a", day, 1_000.0, 5.0, 160),
             fuel("b", 2 * day, 1_100.0, 2.0, 64, full = false),
             fuel("c", 3 * day, 1_220.0, 4.0, 128),
-            // 沒填公升：這一段算不出來
+            // 沒填公升：c→d 這一段算不出來，但 d 加滿了，可以當下一段的起點
             fuel("d", 4 * day, 1_300.0, null, 100),
             fuel("e", 5 * day, 1_400.0, 4.0, 130),
             fuel("f", 6 * day, 1_510.0, 5.0, 160),
         )
         val eco = Garage.economy(records)
-        assertEquals(listOf("c", "f"), eco.map { it.recordId })
+        assertEquals(listOf("c", "e", "f"), eco.map { it.recordId })
         // 220 公里 ÷（2＋4）公升
         assertEquals(220.0 / 6.0, eco[0].kmPerLiter, 0.001)
-        assertEquals(22.0, eco[1].kmPerLiter, 0.001)
-        assertEquals(330.0 / 11.0, Garage.averageKmPerLiter(eco)!!, 0.001)
-        assertEquals((192 + 160) / 330.0, Garage.fuelCostPerKm(eco)!!, 0.001)
+        assertEquals(25.0, eco[1].kmPerLiter, 0.001)
+        assertEquals(22.0, eco[2].kmPerLiter, 0.001)
+        assertEquals(430.0 / 15.0, Garage.averageKmPerLiter(eco)!!, 0.001)
+        assertEquals((192 + 130 + 160) / 430.0, Garage.fuelCostPerKm(eco)!!, 0.001)
     }
 
     @Test
