@@ -82,7 +82,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDateTime
@@ -244,28 +243,26 @@ fun WeatherApp(
     }
     val pagerState = rememberPagerState { cities.size }
     val scope = rememberCoroutineScope()
-    // 剛滑掉、還能復原的足跡：先從清單藏起來，5 秒後才真的刪檔，所以復原時路線、名稱、照片都還在。
-    // 這 5 秒內 App 被關掉，檔案就不會被刪，下次打開足跡還在（寧可留著也不要誤刪）。
-    var pendingDelete by remember { mutableStateOf<Journey?>(null) }
-    var deleteJob by remember { mutableStateOf<Job?>(null) }
-    fun deleteJourney(j: Journey) {
-        // 上一筆還在等復原時又刪一筆：上一筆立刻真的刪掉，底部只留最新一筆的復原
-        pendingDelete?.let { prev ->
-            deleteJob?.cancel()
-            scope.launch { journeyStore.delete(prev.id) }
-        }
-        pendingDelete = j
-        deleteJob = scope.launch {
+    // 刪掉的足跡先進「最近刪除」（30 天內可完整還原）；剛刪的這一筆底部另外給 5 秒「復原」
+    var justDeleted by remember { mutableStateOf<Journey?>(null) }
+    LaunchedEffect(justDeleted) {
+        if (justDeleted != null) {
             delay(5_000)
-            journeyStore.delete(j.id)
-            if (pendingDelete?.id == j.id) pendingDelete = null
+            justDeleted = null
         }
+    }
+    fun deleteJourney(j: Journey) {
+        justDeleted = j
+        scope.launch { journeyStore.delete(j.id) }
     }
     fun undoDeleteJourney() {
-        deleteJob?.cancel()
-        deleteJob = null
-        pendingDelete = null
+        val j = justDeleted ?: return
+        justDeleted = null
+        scope.launch { journeyStore.restore(j.id) }
     }
+    var showDeletedJourneys by rememberSaveable { mutableStateOf(false) }
+    var deletedJourneys by remember { mutableStateOf<List<JourneyStore.Deleted>>(emptyList()) }
+    LaunchedEffect(journeysVersion) { deletedJourneys = journeyStore.listDeleted() }
     val commutePlaces = remember(cities) { Commute.homeAndWork(cities) }
     // 足跡頁上方：愛車（里程表＋足跡、保養、加油）與停車位置（最近一趟足跡的終點）
     var garage by remember { mutableStateOf(AppSettings(context).garage) }
@@ -407,9 +404,11 @@ fun WeatherApp(
                         speedCameras = remember(settingsVersion) { AppSettings(context).speedCameras },
                     )
                     Tab.FOOTPRINTS -> FootprintsScreen(
-                        journeys = pendingDelete?.let { p -> journeys.filter { it.id != p.id } } ?: journeys,
+                        journeys = journeys,
                         onOpen = { openJourneyId = it.id },
                         onDelete = ::deleteJourney,
+                        deletedCount = deletedJourneys.size,
+                        onOpenDeleted = { showDeletedJourneys = true },
                         onOpenSettings = openSettings,
                         photoFiles = photoFiles,
                         onImportGpx = { uri ->
@@ -445,8 +444,8 @@ fun WeatherApp(
                 }
                 Column(Modifier.align(Alignment.BottomCenter)) {
                     if (tab == Tab.FOOTPRINTS) {
-                        pendingDelete?.let { j ->
-                            UndoBar(text = "已刪除「${j.title}」", onUndo = ::undoDeleteJourney, navigationBarInset = false)
+                        justDeleted?.let { j ->
+                            UndoBar(text = "已移到最近刪除「${j.title}」", onUndo = ::undoDeleteJourney, navigationBarInset = false)
                         }
                     }
                     // 騎乘中或行車提醒時，三個分頁都看得到狀態，點了打開騎乘中畫面
@@ -629,6 +628,18 @@ fun WeatherApp(
                         },
                     )
                 }
+            }
+            AnimatedVisibility(
+                visible = showDeletedJourneys,
+                enter = slideInHorizontally { it },
+                exit = slideOutHorizontally { it },
+            ) {
+                RecentlyDeletedScreen(
+                    items = deletedJourneys,
+                    onRestore = { scope.launch { journeyStore.restore(it.id) } },
+                    onPurge = { scope.launch { journeyStore.purge(it.id) } },
+                    onClose = { showDeletedJourneys = false },
+                )
             }
             AnimatedVisibility(
                 visible = showGarage,
@@ -826,6 +837,7 @@ fun WeatherApp(
         BackHandler(enabled = routeRequest != null) { routeRequest = null }
         BackHandler(enabled = openJourneyId != null) { openJourneyId = null }
         BackHandler(enabled = showGarage) { showGarage = false }
+        BackHandler(enabled = showDeletedJourneys) { showDeletedJourneys = false }
         BackHandler(enabled = showRide) { showRide = false }
         BackHandler(enabled = showSetup && !showPlaceEditor) { showSetup = false }
     }
