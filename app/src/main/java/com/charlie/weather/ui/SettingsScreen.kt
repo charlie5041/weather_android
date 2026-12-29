@@ -134,6 +134,7 @@ fun SettingsScreen(
 
     var backgroundOk by remember { mutableStateOf(BackgroundPower.unrestricted(context)) }
     var autoResume by remember { mutableStateOf(settings.autoResume) }
+    var showParkingCard by remember { mutableStateOf(settings.showParkingCard) }
     var activityAllowed by remember { mutableStateOf(MovementDetector.hasPermission(context)) }
     val activityLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         activityAllowed = granted
@@ -420,6 +421,15 @@ fun SettingsScreen(
                         settings.askedActivityPermission = true
                         activityLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
                     }
+                }
+                HorizontalDivider(color = Palette.Divider)
+                ToggleRow(
+                    "停車位置",
+                    "足跡頁顯示最近一趟的終點，可以導航回去找車；在住家附近或超過 3 天不顯示。卡片上按 X 也會關掉這裡",
+                    showParkingCard,
+                ) {
+                    showParkingCard = it
+                    settings.showParkingCard = it
                 }
                 HorizontalDivider(color = Palette.Divider)
                 Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {

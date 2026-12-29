@@ -53,10 +53,10 @@ class AppSettings(context: Context) {
             carRecordsJson = Garage.recordsToJson(value.records)
         }
 
-    /** 足跡頁「停車位置」按了關閉的那一趟足跡 id（下一趟結束後會再出現） */
-    var dismissedParkingJourney: String?
-        get() = prefs.getString("dismissed_parking_journey", null)
-        set(value) = prefs.edit().putString("dismissed_parking_journey", value).apply()
+    /** 足跡頁顯示「停車位置」卡；卡片上按 X 也會關掉這個開關，要到出門設定再打開 */
+    var showParkingCard: Boolean
+        get() = prefs.getBoolean("show_parking_card", true)
+        set(value) = prefs.edit().putBoolean("show_parking_card", value).apply()
 
     var rainAlerts: Boolean
         get() = prefs.getBoolean("rain_alerts", NotificationPreset.DEFAULT.toggles.rain)
