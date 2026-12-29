@@ -202,8 +202,11 @@ fun FootprintsScreen(
     journeys: List<Journey>,
     onOpen: (Journey) -> Unit,
     onOpenSettings: () -> Unit,
-    /** 在清單上往左滑刪除一趟；底部會出現「復原」 */
+    /** 在清單上往左滑刪除一趟；會先移到「最近刪除」，底部出現「復原」 */
     onDelete: ((Journey) -> Unit)? = null,
+    /** 「最近刪除」裡有幾趟；右上角選單打開 */
+    deletedCount: Int = 0,
+    onOpenDeleted: () -> Unit = {},
     /** 開始只記錄足跡；已經在記錄、騎乘或行車提醒時為 null（進行中橫條會顯示） */
     photoFiles: PhotoFiles = { _, _, _ -> null },
     /** 挑好要匯入的 GPX 檔 */
@@ -245,6 +248,13 @@ fun FootprintsScreen(
                         Icon(Icons.Filled.MoreVert, contentDescription = "更多", tint = Palette.Ink)
                     }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Color.White) {
+                        DropdownMenuItem(
+                            text = { Text(if (deletedCount > 0) "最近刪除（$deletedCount）" else "最近刪除", color = Palette.Ink) },
+                            onClick = {
+                                menu = false
+                                onOpenDeleted()
+                            },
+                        )
                         DropdownMenuItem(
                             text = { Text("匯入 GPX 檔", color = Palette.Ink) },
                             enabled = !importing,
@@ -637,7 +647,7 @@ fun FootprintDetailScreen(
             onDismissRequest = { deleting = false },
             containerColor = Color.White,
             title = { Text("刪除這趟足跡？", color = Palette.Ink) },
-            text = { Text("刪除後 5 秒內可以在足跡清單按「復原」。", color = FootSecondary) },
+            text = { Text("會移到足跡右上角選單的「最近刪除」，30 天內可以還原。", color = FootSecondary) },
             confirmButton = {
                 TextButton(onClick = {
                     deleting = false

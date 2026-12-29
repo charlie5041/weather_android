@@ -436,6 +436,7 @@ class JourneyStore(context: Context) {
     private val app = context.applicationContext
     private val dir = File(app.filesDir, "journeys").apply { mkdirs() }
     private val photoRoot = File(dir, "photos")
+    private val trashRoot = File(dir, "trash")
     private val recording = File(dir, "recording.csv")
     private val recordingWeather = File(dir, "recording_weather.jsonl")
     private val geocoder = AddressGeocoder(context.applicationContext)
@@ -511,11 +512,64 @@ class JourneyStore(context: Context) {
         _changed.value++
     }
 
-    suspend fun delete(id: String) = withContext(Dispatchers.IO) {
-        File(dir, "$id.json").delete()
-        File(dir, "$id.csv").delete()
-        File(photoRoot, id).deleteRecursively()
+    /**
+     * 刪除不直接刪檔：整趟（軌跡、原始點、照片）搬進 trash/<id>/，在「最近刪除」放 [TRASH_DAYS] 天，
+     * 期間可以完整還原；過期才真的刪掉。
+     */
+    suspend fun delete(id: String, now: Long = System.currentTimeMillis()) = withContext(Dispatchers.IO) {
+        val json = File(dir, "$id.json")
+        if (!json.exists()) return@withContext
+        val bin = File(trashRoot, id).apply { deleteRecursively(); mkdirs() }
+        moveInto(json, bin)
+        moveInto(File(dir, "$id.csv"), bin)
+        moveInto(File(photoRoot, id), bin, "photos")
+        File(bin, DELETED_AT).writeText(now.toString())
         _changed.value++
+    }
+
+    /** 從「最近刪除」放回足跡清單（名稱、軌跡、照片都在） */
+    suspend fun restore(id: String) = withContext(Dispatchers.IO) {
+        val bin = File(trashRoot, id)
+        if (!bin.isDirectory) return@withContext
+        moveInto(File(bin, "$id.json"), dir)
+        moveInto(File(bin, "$id.csv"), dir)
+        File(bin, "photos").takeIf { it.exists() }?.let { photoRoot.mkdirs(); moveInto(it, photoRoot, id) }
+        bin.deleteRecursively()
+        _changed.value++
+    }
+
+    /** 「最近刪除」裡的一趟，連同刪除時間 */
+    data class Deleted(val journey: Journey, val deletedAt: Long)
+
+    /** 「最近刪除」，最近刪的在前；順便清掉超過 [TRASH_DAYS] 天的 */
+    suspend fun listDeleted(now: Long = System.currentTimeMillis()): List<Deleted> = withContext(Dispatchers.IO) {
+        trashRoot.listFiles { f -> f.isDirectory }.orEmpty().mapNotNull { bin ->
+            val at = runCatching { File(bin, DELETED_AT).readText().trim().toLong() }.getOrNull() ?: bin.lastModified()
+            if (trashExpired(at, now)) {
+                bin.deleteRecursively()
+                return@mapNotNull null
+            }
+            val journey = runCatching { Track.fromJson(JSONObject(File(bin, "${bin.name}.json").readText())) }.getOrNull()
+                ?: return@mapNotNull null
+            Deleted(journey, at)
+        }.sortedByDescending { it.deletedAt }
+    }
+
+    /** 從「最近刪除」永久刪除，找不回來 */
+    suspend fun purge(id: String) = withContext(Dispatchers.IO) {
+        File(trashRoot, id).deleteRecursively()
+        _changed.value++
+    }
+
+    private fun moveInto(src: File, destDir: File, name: String = src.name) {
+        if (!src.exists()) return
+        val dest = File(destDir, name)
+        dest.deleteRecursively()
+        // 同一個分割區，renameTo 幾乎都會成功；不成功時複製後再刪，不讓資料消失
+        if (!src.renameTo(dest)) {
+            src.copyRecursively(dest, overwrite = true)
+            src.deleteRecursively()
+        }
     }
 
     /** 足跡（含照片）佔用的空間（位元組），不含記錄中的這一趟 */
@@ -680,6 +734,17 @@ class JourneyStore(context: Context) {
     companion object {
         const val PHOTO_EDGE = 1600
         const val THUMB_EDGE = 240
+
+        /** 刪掉的足跡在「最近刪除」保留幾天 */
+        const val TRASH_DAYS = 30
+        private const val DELETED_AT = "deleted_at"
+        private const val DAY_MS = 24 * 60 * 60_000L
+
+        fun trashExpired(deletedAt: Long, now: Long): Boolean = now - deletedAt >= TRASH_DAYS * DAY_MS
+
+        /** 還剩幾天會被永久刪除（至少 1） */
+        fun trashDaysLeft(deletedAt: Long, now: Long): Int =
+            (TRASH_DAYS - ((now - deletedAt) / DAY_MS).toInt()).coerceIn(1, TRASH_DAYS)
 
         private val _changed = MutableStateFlow(0)
 

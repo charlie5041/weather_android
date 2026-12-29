@@ -47,6 +47,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.material3.SwipeToDismissBoxState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -327,24 +329,35 @@ private fun ReorderableCityList(
     }
 }
 
-/** 滑動刪除的一列。[bothWays] 為 false 時只能往左滑（從右往左），避免和左右切換分頁的習慣打架。 */
+/** 滑動刪除要拖過幾成寬度 */
+private const val SWIPE_DELETE_FRACTION = 0.5f
+
+/**
+ * 滑動刪除的一列。[bothWays] 為 false 時只能往左滑（從右往左），避免和左右切換分頁的習慣打架。
+ * 要真的拖過一半寬度才刪：只是快速甩一下（例如捲動時手指斜了）不算，會彈回去。
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SwipeToDeleteRow(onDelete: () -> Unit, bothWays: Boolean = true, content: @Composable () -> Unit) {
     val currentOnDelete by rememberUpdatedState(onDelete)
+    var width by remember { mutableFloatStateOf(0f) }
+    val stateRef = remember { arrayOfNulls<SwipeToDismissBoxState>(1) }
     val state = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
-            if (value != SwipeToDismissBoxValue.Settled) {
+            val dragged = stateRef[0]?.let { runCatching { kotlin.math.abs(it.requireOffset()) }.getOrNull() } ?: 0f
+            if (value != SwipeToDismissBoxValue.Settled && width > 0f && dragged >= width * SWIPE_DELETE_FRACTION) {
                 currentOnDelete()
                 true
             } else {
                 false
             }
         },
-        positionalThreshold = { distance -> distance * 0.4f },
+        positionalThreshold = { distance -> distance * SWIPE_DELETE_FRACTION },
     )
+    stateRef[0] = state
     SwipeToDismissBox(
         state = state,
+        modifier = Modifier.onSizeChanged { width = it.width.toFloat() },
         enableDismissFromStartToEnd = bothWays,
         backgroundContent = {
             // 卡片是半透明的毛玻璃，沒在滑的時候不畫紅底，否則會從卡片底下透出來
