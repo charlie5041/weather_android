@@ -47,6 +47,14 @@ data class LiveRide(
     val gpsStaleMs: Long = GpsSignal.STALE_MS,
     /** 是否顯示 GPS 訊號（暫停時不顯示） */
     val showGps: Boolean = false,
+    /** 地圖用：目前位置與行進方向（停著時沿用上次的方向） */
+    val position: LatLon? = null,
+    val bearing: Float? = null,
+    /** 有目的地時的轉彎指示與導航路線；路線還沒查到或查不到時為 null */
+    val nav: NavInstruction? = null,
+    val navPath: List<LatLon>? = null,
+    /** 導航路線的狀態說明，例：「規劃路線中…」「重新規劃路線…」 */
+    val navNote: String? = null,
 ) {
     /** 現在的 GPS 訊號：畫面每秒重算，斷訊時不用等服務下次更新 */
     fun gps(now: Long): GpsSignal? =

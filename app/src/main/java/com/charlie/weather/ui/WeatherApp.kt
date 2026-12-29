@@ -322,7 +322,8 @@ fun WeatherApp(
 
     // 狀態列圖示：淺色畫面用深色圖示；晚上的天氣頁與騎乘中畫面是深色底，改用白色圖示
     val view = androidx.compose.ui.platform.LocalView.current
-    val darkScreen = (showRide && live != null) ||
+    // 騎乘中畫面白天是淺色地圖、日落後深色
+    val darkScreen = (showRide && live?.let { rideIsNight(it, System.currentTimeMillis()) } == true) ||
         (tab == Tab.WEATHER && cities.getOrNull(pagerState.currentPage)?.let { weather[it.id]?.weather?.current?.isDay } == false)
     androidx.compose.runtime.SideEffect {
         (view.context as? android.app.Activity)?.window?.let { window ->
@@ -673,7 +674,6 @@ fun WeatherApp(
                         keepScreenOn = remember(settingsVersion) { AppSettings(context).keepScreenOnRiding },
                         onPause = { RideService.pause(context) },
                         onResume = { RideService.resume(context) },
-                        onNavigate = RideService.currentRoute()?.takeIf { live != null }?.let { data -> { openNavigation(context, data) } },
                     )
                 }
             }
