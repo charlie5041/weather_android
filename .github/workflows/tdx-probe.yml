@@ -1,0 +1,29 @@
+name: TDX 原始資料抽查（暫時）
+on:
+  push:
+    branches: [claude/tdx-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - env:
+          TDX_CLIENT_ID: ${{ secrets.TDX_CLIENT_ID }}
+          TDX_CLIENT_SECRET: ${{ secrets.TDX_CLIENT_SECRET }}
+        run: |
+          id=$(printf '%s' "$TDX_CLIENT_ID" | tr -d '[:space:]'); secret=$(printf '%s' "$TDX_CLIENT_SECRET" | tr -d '[:space:]')
+          token=$(curl -sS -m 20 https://tdx.transportdata.tw/auth/realms/TDXConnect/protocol/openid-connect/token --data-urlencode grant_type=client_credentials --data-urlencode "client_id=$id" --data-urlencode "client_secret=$secret" | jq -r .access_token)
+          echo "::add-mask::$token"
+          mkdir d; cd d
+          get() { code=$(curl -sS -m 40 --compressed -o "$1" -w '%{http_code}' -H "Authorization: Bearer $token" "https://tdx.transportdata.tw/api/basic/v2/Road/Traffic/$2?\$format=JSON"); echo "$1 HTTP $code $(date -u +%T) $(stat -c %s "$1")"; }
+          get live1.json Live/City/Taipei
+          get level.json CongestionLevel/City/Taipei
+          get section.json Section/City/Taipei
+          get shape.json SectionShape/City/Taipei
+          sleep 100; get live2.json Live/City/Taipei
+          sleep 110; get live3.json Live/City/Taipei
+          head -c 1200 live1.json; echo; head -c 3000 level.json; echo; head -c 900 section.json; echo
+          tar cJf ../d.tar.xz *.json; stat -c %s ../d.tar.xz
+          base64 -w 4000 ../d.tar.xz | sed 's/^/PROBE_B64 /'
