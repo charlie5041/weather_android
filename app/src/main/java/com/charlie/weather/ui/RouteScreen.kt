@@ -734,7 +734,6 @@ fun RouteResult(
         Panel {
             RouteMap(
                 forecast,
-                onOpenMaps = { openInGoogleMaps(context, data) },
                 googleMap = googleMap,
                 modifier = Modifier.fillMaxWidth().height(240.dp).clip(RoundedCornerShape(10.dp)),
             )
@@ -794,14 +793,6 @@ fun RouteResult(
             }
         }
 
-        Text(
-            "在 Google 地圖開啟這條路線 ›",
-            color = Accent,
-            fontSize = 15.sp,
-            modifier = Modifier
-                .padding(horizontal = 4.dp)
-                .clickable { openInGoogleMaps(context, data) },
-        )
         weatherSourceNote(data.weatherSources)?.let { note ->
             Text(
                 note,
@@ -1238,28 +1229,10 @@ private fun StripCell(
 @Composable
 internal fun RideButtons(control: RideControl, mode: TravelMode, modifier: Modifier = Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        val riding = mode == TravelMode.SCOOTER || mode == TravelMode.BIKE
-        Text(
-            when {
-                control.active -> "結束沿路提醒"
-                riding -> "開始騎乘：前方下雨時通知"
-                else -> "開始出發：前方下雨時通知"
-            },
-            color = if (control.active) Palette.Ink else Palette.OnAccent,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (control.active) Palette.Well else Palette.Accent)
-                .clickable(role = Role.Button, onClick = if (control.active) control.onStop else control.onStart)
-                .padding(vertical = 13.dp),
-        )
-        // 交給 Google 地圖導航，一路晴在背景繼續提醒天氣與測速、記錄足跡
-        control.onNavigate?.let { navigate ->
+        // 出發後直接進 App 內的導航畫面；已經出發時可以回到導航畫面或結束
+        control.onNavigate?.takeIf { control.active }?.let { navigate ->
             Text(
-                if (control.active) "回到導航" else "導航",
+                "回到導航畫面",
                 color = Palette.OnPrimary,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1272,6 +1245,19 @@ internal fun RideButtons(control: RideControl, mode: TravelMode, modifier: Modif
                     .padding(vertical = 13.dp),
             )
         }
+        Text(
+            if (control.active) "結束" else "開始",
+            color = if (control.active) Palette.Ink else Palette.OnAccent,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (control.active) Palette.Well else Palette.Accent)
+                .clickable(role = Role.Button, onClick = if (control.active) control.onStop else control.onStart)
+                .padding(vertical = 13.dp),
+        )
         // 騎乘中才有目前位置與行進方向，可以回報移動式測速
         val report = control.onReport
         if (control.active && report != null && mode != TravelMode.WALK && mode != TravelMode.BIKE) {
@@ -1298,7 +1284,7 @@ class RideControl(
     val onStart: () -> Unit,
     val onStop: () -> Unit,
     val onReport: (() -> Unit)? = null,
-    /** 開 Google 地圖導航（還沒開始時一起開始騎乘） */
+    /** 出發後回到 App 內的導航畫面 */
     val onNavigate: (() -> Unit)? = null,
 )
 
@@ -1359,27 +1345,6 @@ internal fun RainTimeline(forecast: RouteForecast, modifier: Modifier = Modifier
                 drawText(label, topLeft = Offset(left, y))
             }
         }
-    }
-}
-
-private fun openInGoogleMaps(context: Context, data: RouteData) {
-    val travel = when (data.mode) {
-        TravelMode.SCOOTER -> "two-wheeler"
-        TravelMode.CAR -> "driving"
-        TravelMode.BIKE -> "bicycling"
-        TravelMode.WALK -> "walking"
-    }
-    val waypoints = data.via.takeIf { it.isNotEmpty() }
-        ?.joinToString("|", prefix = "&waypoints=") { "${it.latitude},${it.longitude}" }.orEmpty()
-    val uri = Uri.parse(
-        "https://www.google.com/maps/dir/?api=1" +
-            "&origin=${data.from.latitude},${data.from.longitude}" +
-            "&destination=${data.to.latitude},${data.to.longitude}$waypoints&travelmode=$travel",
-    )
-    try {
-        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
-    } catch (e: ActivityNotFoundException) {
-        // 沒有地圖或瀏覽器 App
     }
 }
 
@@ -1483,11 +1448,11 @@ internal object RouteMapTiles {
 
 /** 有 Google 金鑰時用 Google 地圖，否則用 OpenStreetMap 圖磚畫的地圖。 */
 @Composable
-private fun RouteMap(forecast: RouteForecast, onOpenMaps: () -> Unit, googleMap: Boolean, modifier: Modifier = Modifier) {
+private fun RouteMap(forecast: RouteForecast, googleMap: Boolean, modifier: Modifier = Modifier) {
     if (googleMap) {
-        GoogleRouteMap(forecast, onOpenMaps, modifier)
+        GoogleRouteMap(forecast, modifier)
     } else {
-        TileRouteMap(forecast, modifier.clickable(onClick = onOpenMaps))
+        TileRouteMap(forecast, modifier)
     }
 }
 
