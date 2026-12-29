@@ -98,6 +98,9 @@ fun WeatherApp(
     /** 從通知的「開始騎乘」開啟：路線查好後直接開始騎乘中模式 */
     startFavoriteRide: Boolean = false,
     onFavoriteRouteHandled: () -> Unit = {},
+    /** 開啟時直接顯示導航畫面（騎乘中才有作用） */
+    openRide: Boolean = false,
+    onOpenRideHandled: () -> Unit = {},
 ) {
     val cities by vm.cities.collectAsStateWithLifecycle()
     val weather by vm.weather.collectAsStateWithLifecycle()
@@ -116,6 +119,12 @@ fun WeatherApp(
     val live by RideService.live.collectAsStateWithLifecycle()
     var showRide by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(live == null) { if (live == null) showRide = false }
+    LaunchedEffect(openRide, live != null) {
+        if (openRide && live != null) {
+            showRide = true
+            onOpenRideHandled()
+        }
+    }
     var lastLive by remember { mutableStateOf<com.charlie.weather.data.LiveRide?>(null) }
     LaunchedEffect(live) { live?.let { lastLive = it } }
     var showList by rememberSaveable { mutableStateOf(false) }

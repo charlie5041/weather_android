@@ -27,7 +27,12 @@ android {
         versionName = "1.0.$ciVersionCode"
         // 只包 64 位元 ARM 的原生程式庫（MapLibre 地圖每種處理器約 10～14 MB，四種全包讓 APK 從約 5 MB 變 55 MB）；
         // 32 位元舊手機與 x86 模擬器因此無法安裝
-        ndk { abiFilters += "arm64-v8a" }
+        ndk {
+            abiFilters += "arm64-v8a"
+            // 模擬器自動測試（.github/workflows/ride-e2e.yml，加 -Pe2e）另外包 x86_64，手機用的版本不受影響
+            if (project.hasProperty("e2e")) abiFilters += "x86_64"
+        }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 環境部空品 API 金鑰（GitHub Secret MOENV_API_KEY）；沒有時改用 Open-Meteo 的空氣品質
         buildConfigField("String", "MOENV_API_KEY", "\"${System.getenv("MOENV_API_KEY").orEmpty().filterNot { it.isWhitespace() }}\"")
         // Google 金鑰（GitHub Secret GOOGLE_MAPS_API_KEY）：沿路天氣用 Google 地圖顯示路線，行車時間含路況；沒有時用 OpenStreetMap
@@ -134,6 +139,12 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
 
     testImplementation("junit:junit:4.13.2")
+
+    // 模擬器上的導航畫面自動測試（app/src/androidTest，只在 ride-e2e workflow 執行）
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:core-ktx:1.6.1")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
     // Android 內建的 org.json 在 JVM 單元測試中只是空殼，改用真正的實作
     testImplementation("org.json:json:20240303")
 
