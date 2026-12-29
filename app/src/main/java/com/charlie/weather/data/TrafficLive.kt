@@ -113,7 +113,7 @@ class TdxTraffic(
 
     private suspend fun liveOf(source: String): Map<String, TrafficLevel> {
         live[source]?.takeIf { System.currentTimeMillis() - it.first < LIVE_MS }?.let { return it.second }
-        val levels = parseLive(get("$BASE/Live/$source?\$format=JSON&\$select=SectionID,CongestionLevel,DataCollectTime"), Instant.now())
+        val levels = parseLive(source, get("$BASE/Live/$source?\$format=JSON&\$select=SectionID,CongestionLevel,DataCollectTime"), Instant.now())
         live[source] = System.currentTimeMillis() to levels
         return levels
     }
@@ -230,17 +230,29 @@ class TdxTraffic(
             CITIES.filter { (_, b) -> south <= b[2] && north >= b[0] && west <= b[3] && east >= b[1] }
                 .keys.map { "City/$it" } + listOf("Freeway", "Highway")
 
+        /** 分 A～F 六級（桃園 A～E 五級）的縣市 */
+        private val LETTER_GRADES = setOf("City/Taipei", "City/Keelung", "City/Taoyuan")
+
         /**
-         * 壅塞級別轉成三級。TDX 各機關的級別定義不同，但都是 1 最順暢、數字越大越塞；
-         * -1 是道路封閉（當成壅塞）；0、-99（資料異常）或沒有值時不畫。
+         * 壅塞級別轉成三級。各機關分的級數不同（2026-12 查 TDX CongestionLevel）：
+         * 國道 1 順暢、2～3 車多、4～5 壅塞；臺北、基隆、桃園是 A～F，A、B 當順暢，C、D 當車多，E、F 當壅塞；
+         * 省道和其他縣市 1 順暢、2 車多、3 以上壅塞。
+         * -1 是道路封閉（當成壅塞）；0、-99（資料不足）或沒有值時不畫。
          */
-        fun level(congestion: Int?): TrafficLevel? = when {
-            congestion == null -> null
-            congestion == -1 -> TrafficLevel.JAM
-            congestion <= 0 -> null
-            congestion == 1 -> TrafficLevel.FREE
-            congestion == 2 -> TrafficLevel.SLOW
-            else -> TrafficLevel.JAM
+        fun level(source: String, congestion: Int?): TrafficLevel? {
+            val (free, slow) = when (source) {
+                "Freeway" -> 1 to 3
+                in LETTER_GRADES -> 2 to 4
+                else -> 1 to 2
+            }
+            return when {
+                congestion == null -> null
+                congestion == -1 -> TrafficLevel.JAM
+                congestion <= 0 -> null
+                congestion <= free -> TrafficLevel.FREE
+                congestion <= slow -> TrafficLevel.SLOW
+                else -> TrafficLevel.JAM
+            }
         }
 
         /** TDX 的回應是包了一層的物件（資料陣列在其中一個欄位），也接受直接是陣列 */
@@ -254,7 +266,7 @@ class TdxTraffic(
         }
 
         /** [now] 之前超過 [STALE_MINUTES] 分鐘的資料不算即時（省道有些路段停在前一天），不畫 */
-        fun parseLive(json: String, now: Instant): Map<String, TrafficLevel> {
+        fun parseLive(source: String, json: String, now: Instant): Map<String, TrafficLevel> {
             val array = items(json)
             val result = mutableMapOf<String, TrafficLevel>()
             for (i in 0 until array.length()) {
@@ -263,7 +275,7 @@ class TdxTraffic(
                 val collected = runCatching { OffsetDateTime.parse(item.optString("DataCollectTime")).toInstant() }.getOrNull()
                 if (collected != null && Duration.between(collected, now).toMinutes() > STALE_MINUTES) continue
                 val congestion = if (item.has("CongestionLevel")) item.optString("CongestionLevel").toIntOrNull() else null
-                level(congestion)?.let { result[id] = it }
+                level(source, congestion)?.let { result[id] = it }
             }
             return result
         }
