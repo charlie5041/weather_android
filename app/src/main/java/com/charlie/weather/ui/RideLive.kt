@@ -272,7 +272,7 @@ fun RideScreen(
                 TurnCard(nav, live.speedKmh(now), live.camera, live.navNote, colors)
                 Row(verticalAlignment = Alignment.Top) {
                     if (live.ahead.isNotEmpty()) {
-                        AheadList(live.ahead, colors, Modifier.weight(1f))
+                        AheadList(RideAhead.withNavArrival(live.ahead, live.nav, java.time.LocalDateTime.now()), colors, Modifier.weight(1f))
                     } else {
                         AheadCard("沿路前方", live.title, live.detail, colors, Modifier.weight(1f))
                     }
@@ -284,7 +284,7 @@ fun RideScreen(
             } else {
                 Row(verticalAlignment = Alignment.Top) {
                     if (live.ahead.isNotEmpty()) {
-                        AheadList(live.ahead, colors, Modifier.weight(1f))
+                        AheadList(RideAhead.withNavArrival(live.ahead, live.nav, java.time.LocalDateTime.now()), colors, Modifier.weight(1f))
                     } else {
                         AheadCard(
                             label = if (live.routeName != null) "沿路前方" else liveLabel(live),

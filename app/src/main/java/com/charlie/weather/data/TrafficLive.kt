@@ -258,9 +258,16 @@ object TrafficArea {
     }
 
     /** 路線旁（路段一半以上的點在路線 [km] 公里內）而且車多或壅塞的路段 */
-    fun alongRoute(segments: List<TrafficSegment>, path: List<LatLon>, km: Double = 0.03): List<TrafficSegment> =
-        segments.filter { it.level != TrafficLevel.FREE }.filter { segment ->
-            val near = segment.points.count { p -> path.zipWithNext().any { (a, b) -> TdxRoadEvents.distanceToSegmentKm(p, a, b) <= km } }
-            near * 2 >= segment.points.size
+    fun alongRoute(segments: List<TrafficSegment>, path: List<LatLon>, km: Double = 0.03): List<TrafficSegment> {
+        val pairs = path.zipWithNext()
+        // 先用外框排除遠的路線段，長途路線（幾千個點）才不會算很久
+        val pad = km / 100
+        fun near(p: LatLon) = pairs.any { (a, b) ->
+            p.latitude >= minOf(a.latitude, b.latitude) - pad && p.latitude <= maxOf(a.latitude, b.latitude) + pad &&
+                p.longitude >= minOf(a.longitude, b.longitude) - pad && p.longitude <= maxOf(a.longitude, b.longitude) + pad &&
+                TdxRoadEvents.distanceToSegmentKm(p, a, b) <= km
         }
+        return segments.filter { it.level != TrafficLevel.FREE }
+            .filter { segment -> segment.points.count(::near) * 2 >= segment.points.size }
+    }
 }

@@ -366,6 +366,11 @@ class RideService : Service() {
             // 還沒定位，或有目的地但導航路線還沒規劃好：過幾秒再試，不要等滿 2 分鐘
             val waiting = box == null || (route != null && path == null && navJob?.isActive == true)
             if (box != null && !paused) {
+                if (traffic.isEmpty() && trafficNote == null) {
+                    // 第一次要下載路段線形，可能要一陣子
+                    trafficNote = "查詢中…"
+                    _live.update { it?.copy(trafficNote = trafficNote) }
+                }
                 val found = try {
                     repository.traffic(box[0], box[1], box[2], box[3])
                 } catch (e: CancellationException) {
@@ -879,6 +884,8 @@ class RideService : Service() {
             val here = lastLocation
             if (here != null) navigate(here) else navRoute?.let { navInstruction = NavGuide.instruction(it, it.points.first()) }
             _live.update { it?.copy(nav = navInstruction, navPath = navRoute?.points, navNote = navNote) }
+            // 「沿路前方」與雨帶馬上改用新的導航路線算，不要等下一次定時更新
+            if (planned != null) update()
         }
     }
 

@@ -71,6 +71,12 @@ class RideTest {
         assertEquals("300 公尺", RideAhead.distanceLabel(0.304))
         assertEquals("1.2 公里", RideAhead.distanceLabel(1.24))
         assertEquals("165" to "公里", RideAhead.distanceParts(164.5))
+        // 抵達改用轉彎指示的剩餘距離與時間（和底部一致）
+        val nav = NavInstruction(TurnKind.RIGHT, 100.0, "右轉", null, null, null, 15_500.0, 28.0, 0.0)
+        val synced = RideAhead.withNavArrival(items, nav, t).last()
+        val at = t.plusMinutes(28)
+        assertEquals(15.5, synced.km, 1e-9)
+        assertEquals("約 %02d:%02d".format(at.hour, at.minute), synced.detail)
 
         // 已經在終點
         val done = RideTracker.status(data, RideTracker.progress(path, LatLon(25.0995, 121.5)), t)

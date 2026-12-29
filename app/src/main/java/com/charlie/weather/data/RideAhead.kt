@@ -122,6 +122,19 @@ object RideAhead {
         )
     }
 
+    /**
+     * 抵達那一項改用目前的轉彎指示（和底部的抵達、分鐘、公里同一個來源）；清單是定時算的，
+     * 導航路線剛規劃好或 GPS 暫時收不到時可能還是舊的數字。
+     */
+    fun withNavArrival(items: List<AheadItem>, nav: NavInstruction?, now: LocalDateTime): List<AheadItem> {
+        if (nav == null) return items
+        val arrival = now.plusSeconds((nav.remainingMinutes * 60).toLong())
+        val km = nav.remainingM / 1000
+        return items.filter { it.kind == AheadKind.ARRIVE || it.km < km }.map {
+            if (it.kind != AheadKind.ARRIVE) it else it.copy(km = km, detail = "約 %02d:%02d".format(Locale.US, arrival.hour, arrival.minute))
+        }
+    }
+
     /** 地圖上畫雨雲的點：還沒經過、預報會下雨的取樣點 */
     fun rainSpots(forecast: RouteForecast, fraction: Double): List<LatLon> =
         forecast.stops.filter { it.point.fraction >= fraction - 1e-9 && it.wet }.map { it.point.position }
