@@ -421,10 +421,11 @@ class RideService : Service() {
                 val onRoute = if (path == null || path.size < 2) null else withContext(Dispatchers.Default) {
                     TrafficArea.onRoute(found.segments, path) { along -> if (motor) nav?.plannedKmh(along) else null }
                 }
-                // 查詢期間改道了：這份是舊路線的，丟掉重算
-                if (onRoute != null && navRoute?.points !== path) continue
+                // 查詢期間路線規劃好或改道了：這份是照舊範圍查的，丟掉重算
+                if (navRoute?.points !== path) continue
                 routeTraffic = onRoute.orEmpty()
-                traffic = onRoute?.map { TrafficSegment(it.points, it.level) } ?: found.segments
+                // 導航路線還在規劃時不畫附近的路況，等路線好了直接畫路線的；規劃失敗才退回畫附近
+                traffic = onRoute?.map { TrafficSegment(it.points, it.level) } ?: if (waiting) emptyList() else found.segments
                 // 有路線時只畫車多、壅塞：查到路況但路線上都順暢就不必說原因
                 trafficNote = found.note
                 navInstruction = navInstruction?.let { old -> lastLocation?.let(::instructionAt) ?: old }

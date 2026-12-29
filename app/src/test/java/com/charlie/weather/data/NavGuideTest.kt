@@ -192,4 +192,13 @@ class NavGuideTest {
         assertEquals(25.015, part.last().latitude, 1e-4)
         assertEquals(emptyList<LatLon>(), Geo.firstPart(path, 0.0))
     }
+
+    @Test
+    fun roadNameIsPreferredOverItsNumber() {
+        // 2026-12-29 模擬器：台北車站旁的路顯示「左轉 5」
+        assertEquals("忠孝西路一段", Valhalla.street(JSONArray().put("5").put("忠孝西路一段")))
+        assertEquals("5 號公路", Valhalla.street(JSONArray().put("5")))
+        assertEquals("1甲 號公路", Valhalla.street(JSONArray().put("1甲")))
+        assertEquals("", Valhalla.street(null))
+    }
 }
