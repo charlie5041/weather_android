@@ -40,6 +40,40 @@ data class CarRecord(
         }
 }
 
+/**
+ * 目前里程的估計：最後一次手填的讀數＋之後增加的部分。
+ * 增加的部分取「足跡累計」和「平均每天騎多少 × 天數」比較大的那個，沒開足跡的那幾天也會補上。
+ */
+data class OdometerEstimate(
+    val readingKm: Double,
+    val readingAt: Long,
+    /** 讀數之後足跡加上的公里 */
+    val footprintKm: Double,
+    /** 從手填讀數算出的平均每天公里數；讀數不夠（少於兩筆、相隔不到 14 天）時為 null */
+    val dailyKm: Double?,
+    /** 讀數到現在的天數 */
+    val days: Double,
+) {
+    /** 用平均每天推算出的增加量 */
+    val rateKm: Double get() = (dailyKm ?: 0.0) * days
+    val addedKm: Double get() = maxOf(footprintKm, rateKm)
+    val km: Double get() = readingKm + addedKm
+
+    /** 推算的比足跡多（有幾趟大概沒記錄到） */
+    val usesRate: Boolean get() = rateKm > footprintKm
+
+    /** 顯示時要加「約」：增加的部分不是手填的 */
+    val approximate: Boolean get() = addedKm >= 0.5
+
+    /** 太久沒校正：超過 [STALE_DAYS] 天，或估計加上去的超過 [STALE_KM] 公里 */
+    val stale: Boolean get() = days >= STALE_DAYS || addedKm >= STALE_KM
+
+    companion object {
+        const val STALE_DAYS = 30.0
+        const val STALE_KM = 500.0
+    }
+}
+
 /** 兩次加滿之間的油耗 */
 data class FuelEconomy(val recordId: String, val km: Double, val liters: Double, val cost: Int?) {
     val kmPerLiter: Double get() = km / liters
@@ -68,18 +102,51 @@ object Garage {
     val FUELS = listOf("92", "95", "98", "柴油")
     val EXPENSE_CATEGORIES = listOf("停車", "洗車", "保險", "牌照稅", "燃料費", "罰單", "配件", "其他")
 
-    /** 目前的里程；沒設定過里程表時為 null */
+    /** 算平均每天里程時，至少要相隔這麼多天的兩筆讀數 */
+    const val MIN_RATE_SPAN_DAYS = 14.0
+
+    /** 只拿最近這麼多天內的讀數算平均（騎車習慣會變） */
+    const val RATE_WINDOW_DAYS = 180.0
+
+    private const val DAY_MS = 24 * 60 * 60 * 1000.0
+
+    /** 目前的里程（只用足跡，不推算）；沒設定過里程表時為 null */
     fun odometerKm(odometer: Odometer?, journeys: List<Journey>): Double? =
         odometer?.let { o -> o.readingKm + sinceKm(o, journeys) }
+
+    /**
+     * 從手填的里程（里程表校正、加油、保養填的讀數）算平均每天騎多少。
+     * 用 [until] 之前、最近 [RATE_WINDOW_DAYS] 天內最早和最晚的讀數；相隔不到 [MIN_RATE_SPAN_DAYS] 天或里程沒往上就算不出來。
+     */
+    fun dailyKm(data: GarageData, until: Long = Long.MAX_VALUE): Double? {
+        val readings = (data.records.mapNotNull { r -> r.odoKm?.let { r.time to it } } +
+            listOfNotNull(data.odometer?.let { it.at to it.readingKm }))
+            .filter { it.first <= until }
+            .sortedBy { it.first }
+        val last = readings.lastOrNull() ?: return null
+        val first = readings.firstOrNull { last.first - it.first <= RATE_WINDOW_DAYS * DAY_MS } ?: return null
+        val days = (last.first - first.first) / DAY_MS
+        val km = last.second - first.second
+        return if (days >= MIN_RATE_SPAN_DAYS && km > 0) km / days else null
+    }
+
+    /** [now] 那一刻的里程估計；沒設定過里程表時為 null */
+    fun estimate(data: GarageData, journeys: List<Journey>, now: Long = System.currentTimeMillis()): OdometerEstimate? {
+        val o = data.odometer ?: return null
+        val foot = journeys.filter { it.startTime >= o.at && it.startTime < now && Maintenance.counts(it) }.sumOf { it.distanceKm }
+        return OdometerEstimate(o.readingKm, o.at, foot, dailyKm(data, o.at), ((now - o.at) / DAY_MS).coerceAtLeast(0.0))
+    }
 
     /** 最後一次校正之後，足跡加上去的里程 */
     fun sinceKm(odometer: Odometer, journeys: List<Journey>): Double =
         journeys.filter { it.startTime >= odometer.at && Maintenance.counts(it) }.sumOf { it.distanceKm }
 
-    fun odometerKm(data: GarageData, journeys: List<Journey>): Double? = odometerKm(data.odometer, journeys)
+    /** 目前里程的估計值（足跡和平均每天推算取大的） */
+    fun odometerKm(data: GarageData, journeys: List<Journey>, now: Long = System.currentTimeMillis()): Double? =
+        estimate(data, journeys, now)?.km
 
-    fun statuses(data: GarageData, journeys: List<Journey>): List<MaintenanceStatus> =
-        Maintenance.statuses(data.items, journeys, odometerKm(data, journeys))
+    fun statuses(data: GarageData, journeys: List<Journey>, now: Long = System.currentTimeMillis()): List<MaintenanceStatus> =
+        Maintenance.statuses(data.items, journeys, odometerKm(data, journeys, now), now)
 
     /** 改里程表讀數；第一次設定時，保養項目換算成里程表讀數（剩餘里程不變） */
     fun setOdometer(data: GarageData, journeys: List<Journey>, readingKm: Double, at: Long = System.currentTimeMillis()): GarageData {
@@ -99,7 +166,7 @@ object Garage {
         if (odo != null && record.time >= (data.odometer?.at ?: Long.MIN_VALUE)) d = setOdometer(d, journeys, odo, record.time)
         if (record.kind == RecordKind.SERVICE && serviceItemIds.isNotEmpty()) {
             // 保養那一刻的里程：有填用填的，沒填用里程表推算（沒有里程表就只靠足跡）
-            val at = odo ?: d.odometer?.let { o -> o.readingKm + sinceKm(o, journeys.filter { it.startTime < record.time }) }
+            val at = odo ?: estimate(d, journeys, record.time)?.km
             d = d.copy(items = d.items.map { if (it.id in serviceItemIds) Maintenance.reset(it, record.time, at) else it })
         }
         return d
