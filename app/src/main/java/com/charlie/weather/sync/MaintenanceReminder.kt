@@ -34,8 +34,10 @@ object MaintenanceReminder {
 
     suspend fun check(app: Context, journeys: List<Journey>) {
         val settings = AppSettings(app)
-        val items = Maintenance.fromJson(settings.maintenanceJson).takeIf { it.isNotEmpty() } ?: return
-        val odometer = Garage.odometerKm(Garage.odometerFromJson(settings.odometerJson), journeys)
+        val garage = settings.garage
+        val items = garage.items.takeIf { it.isNotEmpty() } ?: return
+        // 用手填里程算出的平均每天里程補上沒記錄足跡的那幾天，沒開足跡也會準時提醒
+        val odometer = Garage.odometerKm(garage, journeys)
         val due = Maintenance.toNotify(Maintenance.statuses(items, journeys, odometer))
         if (due.isEmpty()) return
         settings.maintenanceJson = Maintenance.toJson(Maintenance.markNotified(items, due.map { it.item }))
