@@ -58,13 +58,41 @@ class TrafficLiveTest {
         assertFalse(taipei.any { it.contains("Kaohsiung") })
     }
 
+    /** 往北 1.1 公里的路線；路段在東側約 10 公尺 */
+    private val north = listOf(LatLon(25.0, 121.5), LatLon(25.01, 121.5))
+    private fun section(from: Double, to: Double, level: TrafficLevel, lon: Double = 121.5001) =
+        TrafficSegment(listOf(LatLon(from, lon), LatLon(to, lon)), level)
+
     @Test
-    fun alongRouteKeepsOnlySlowSegmentsOnTheRoute() {
-        val path = listOf(LatLon(25.0, 121.5), LatLon(25.01, 121.5))
-        val onRouteJam = TrafficSegment(listOf(LatLon(25.002, 121.5), LatLon(25.004, 121.5)), TrafficLevel.JAM)
-        val onRouteFree = TrafficSegment(listOf(LatLon(25.002, 121.5), LatLon(25.004, 121.5)), TrafficLevel.FREE)
-        val farJam = TrafficSegment(listOf(LatLon(25.002, 121.52), LatLon(25.004, 121.52)), TrafficLevel.JAM)
-        assertEquals(listOf(onRouteJam), TrafficArea.alongRoute(listOf(onRouteJam, onRouteFree, farJam), path))
+    fun trafficIsDrawnOnTheRouteItself() {
+        val colored = TrafficArea.onRoute(listOf(section(25.002, 25.006, TrafficLevel.JAM), section(25.006, 25.01, TrafficLevel.FREE)), north)
+        assertEquals(listOf(TrafficLevel.JAM), colored.map { it.level })
+        assertTrue(colored.single().points.all { it.longitude == 121.5 })
+        assertEquals(25.002, colored.single().points.first().latitude, 0.0003)
+        assertEquals(25.006, colored.single().points.last().latitude, 0.0003)
+    }
+
+    @Test
+    fun oppositeAndCrossingRoadsAreIgnored() {
+        val opposite = section(25.01, 25.0, TrafficLevel.JAM, lon = 121.4999)
+        val crossing = TrafficSegment(listOf(LatLon(25.005, 121.49), LatLon(25.005, 121.51)), TrafficLevel.JAM)
+        assertTrue(TrafficArea.onRoute(listOf(opposite, crossing), north).isEmpty())
+        // 反向的比較近，仍然用同方向的
+        val same = section(25.0, 25.01, TrafficLevel.SLOW, lon = 121.5002)
+        assertEquals(listOf(TrafficLevel.SLOW), TrafficArea.onRoute(listOf(opposite, same), north).map { it.level })
+    }
+
+    @Test
+    fun shortPiecesAreMerged() {
+        val pieces = listOf(
+            section(25.0, 25.004, TrafficLevel.JAM),
+            section(25.004, 25.0045, TrafficLevel.SLOW),
+            section(25.005, 25.01, TrafficLevel.JAM),
+        )
+        val colored = TrafficArea.onRoute(pieces, north)
+        assertEquals(listOf(TrafficLevel.JAM), colored.map { it.level })
+        assertEquals(north.first(), colored.single().points.first())
+        assertEquals(north.last(), colored.single().points.last())
     }
 
     @Test
@@ -72,7 +100,7 @@ class TrafficLiveTest {
         assertNull(TdxTraffic.note(found = true, failures = emptyList()))
         assertEquals("這附近沒有 TDX 路況資料", TdxTraffic.note(found = false, failures = emptyList()))
         assertNull(TdxTraffic.note(found = true, failures = listOf("省道路段 HTTP 429")))
-        assertEquals("TDX 每分鐘次數已滿，1 分鐘後再查", TdxTraffic.note(found = false, failures = listOf("省道即時 HTTP 429")))
+        assertEquals("查詢太密集，1 分鐘內自動再查", TdxTraffic.note(found = false, failures = listOf("省道即時 HTTP 429")))
         assertTrue(TdxTraffic.note(found = false, failures = listOf("國道路段 HTTP 401"))!!.startsWith("TDX 金鑰無效"))
         assertTrue(TdxTraffic.note(found = true, failures = listOf("臺北即時 HTTP 500"))!!.startsWith("部分查不到"))
     }

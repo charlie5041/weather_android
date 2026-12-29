@@ -27,8 +27,8 @@ data class TrafficResult(
     val note: String? = null,
     /** TDX 不接受這組金鑰：再試也一樣，不用繼續查 */
     val keyRejected: Boolean = false,
-    /** 這一分鐘的次數滿了，還有來源沒查到：過一分鐘接著查 */
-    val rateLimited: Boolean = false,
+    /** 這一分鐘的次數滿了，還有來源沒查到：過多久（毫秒）接著查 */
+    val retryInMs: Long? = null,
 )
 
 /** TDX 不接受這組 Client Id／Secret */
@@ -37,7 +37,8 @@ class TdxKeyRejected : IOException("金鑰不被接受")
 /**
  * 交通部 TDX 的即時路況（發布路段的壅塞級別）：國道、省道，以及有提供的縣市市區道路
  * （TDX 目前有臺北、基隆、桃園、臺中、臺南、高雄、宜蘭、苗栗、彰化、雲林、屏東；沒有新北、新竹）。
- * 路段線形是靜態資料，存在 [dir] 7 天；即時資料在記憶體快取 2 分鐘。
+ * 路段線形是靜態資料，存在 [dir] 30 天；即時資料在記憶體快取 2 分鐘。
+ * 這組金鑰每分鐘只能查 5 次（回應標頭 x-ratelimit-limit-minute，所有手機、CI 與道路事件合計），所以範圍內沒有路段的來源不查即時資料。
  * 需要 TDX 的 Client Id／Secret（和道路事件同一組）；沒有或查詢失敗時沒有路況。
  */
 class TdxTraffic(
@@ -69,6 +70,8 @@ class TdxTraffic(
                 failures += "${label(source)}路段格式不符"
                 continue
             }
+            val inside = shape.filterValues { points -> points.any { it.latitude in south..north && it.longitude in west..east } }
+            if (inside.isEmpty()) continue
             val levels = try {
                 liveOf(source)
             } catch (e: TdxKeyRejected) {
@@ -81,12 +84,11 @@ class TdxTraffic(
                 recent(source) ?: continue
             }
             levels.forEach { (id, level) ->
-                val points = shape[id] ?: return@forEach
-                if (points.any { it.latitude in south..north && it.longitude in west..east }) result += TrafficSegment(points, level)
+                inside[id]?.let { result += TrafficSegment(it, level) }
             }
             if (levels.isNotEmpty() && shape.isNotEmpty() && levels.keys.none { it in shape }) failures += "${label(source)}路段代碼對不上"
         }
-        TrafficResult(result, note(result.isNotEmpty(), failures), rateLimited = failures.any { "HTTP 429" in it })
+        TrafficResult(result, note(result.isNotEmpty(), failures), retryInMs = if (failures.any { "HTTP 429" in it }) (limitedUntil - System.currentTimeMillis()).coerceAtLeast(1_000L) else null)
     }
 
     /** 這次查不到時先用上次的，太舊就不用 */
@@ -112,7 +114,7 @@ class TdxTraffic(
     }
 
     private suspend fun liveOf(source: String): Map<String, TrafficLevel> {
-        live[source]?.takeIf { System.currentTimeMillis() - it.first < LIVE_MS }?.let { return it.second }
+        live[source]?.takeIf { System.currentTimeMillis() - it.first < if (it.second.isEmpty()) EMPTY_MS else LIVE_MS }?.let { return it.second }
         val levels = parseLive(source, get("$BASE/Live/$source?\$format=JSON&\$select=SectionID,CongestionLevel,DataCollectTime"), Instant.now())
         live[source] = System.currentTimeMillis() to levels
         return levels
@@ -160,7 +162,10 @@ class TdxTraffic(
                 conn.readTimeout = 30_000
                 conn.setRequestProperty("Authorization", "Bearer $bearer")
                 conn.setRequestProperty("Accept-Encoding", "gzip")
-                if (conn.responseCode == 429) limitedUntil = System.currentTimeMillis() + LIMIT_MS
+                if (conn.responseCode == 429 || conn.getHeaderField("ratelimit-remaining")?.trim() == "0") {
+                    val seconds = conn.getHeaderField("ratelimit-reset")?.trim()?.toLongOrNull()?.coerceIn(1, 60) ?: 60
+                    limitedUntil = System.currentTimeMillis() + (seconds + 1) * 1000
+                }
                 if (conn.responseCode !in 200..299) throw IOException("HTTP ${conn.responseCode}")
                 val stream = if (conn.contentEncoding.equals("gzip", ignoreCase = true)) GZIPInputStream(conn.inputStream) else conn.inputStream
                 stream.bufferedReader().use { it.readText() }
@@ -186,7 +191,7 @@ class TdxTraffic(
             val text = failures.joinToString("、")
             return when {
                 failures.all { "HTTP 429" in it } && found -> null // 其餘的一分鐘後接著查
-                failures.any { "HTTP 429" in it } -> "TDX 每分鐘次數已滿，1 分鐘後再查"
+                failures.any { "HTTP 429" in it } -> "查詢太密集，1 分鐘內自動再查"
                 failures.any { "HTTP 401" in it || "HTTP 403" in it } -> "TDX 金鑰無效（$text）"
                 failures.isNotEmpty() && !found -> "查詢失敗：$text"
                 failures.isNotEmpty() -> "部分查不到：$text"
@@ -206,9 +211,9 @@ class TdxTraffic(
         private const val KEEP_MS = 10 * 60_000L
         private const val STALE_MINUTES = 30
 
-        /** 收到 429 之後多久內不再送 */
-        private const val LIMIT_MS = 60_000L
-        private const val SHAPE_MS = 7 * 24 * 60 * 60_000L
+        /** 整份都過時的來源多久再查一次（省道曾經整份停在前一天） */
+        private const val EMPTY_MS = 15 * 60_000L
+        private const val SHAPE_MS = 30 * 24 * 60 * 60_000L
 
         /** 有市區即時路況的縣市與大約的外框（南、西、北、東），只用來決定要查哪些縣市 */
         private val CITIES = mapOf(
@@ -228,7 +233,11 @@ class TdxTraffic(
         /** 外框會用到的資料來源：國道、省道一定查，市區只查外框有碰到的縣市；市區先查，次數滿了也先看得到附近 */
         fun sourcesFor(south: Double, west: Double, north: Double, east: Double): List<String> =
             CITIES.filter { (_, b) -> south <= b[2] && north >= b[0] && west <= b[3] && east >= b[1] }
-                .keys.map { "City/$it" } + listOf("Freeway", "Highway")
+                .entries.sortedBy { (_, b) ->
+                    // 外框中心離哪個縣市近就先查
+                    kotlin.math.abs((south + north - b[0] - b[2]) / 2) + kotlin.math.abs((west + east - b[1] - b[3]) / 2)
+                }
+                .map { "City/${it.key}" } + listOf("Freeway", "Highway")
 
         /** 分 A～F 六級（桃園 A～E 五級）的縣市 */
         private val LETTER_GRADES = setOf("City/Taipei", "City/Keelung", "City/Taoyuan")
@@ -308,17 +317,113 @@ object TrafficArea {
         )
     }
 
-    /** 路線旁（路段一半以上的點在路線 [km] 公里內）而且車多或壅塞的路段 */
-    fun alongRoute(segments: List<TrafficSegment>, path: List<LatLon>, km: Double = 0.03): List<TrafficSegment> {
-        val pairs = path.zipWithNext()
-        // 先用外框排除遠的路線段，長途路線（幾千個點）才不會算很久
-        val pad = km / 100
-        fun near(p: LatLon) = pairs.any { (a, b) ->
-            p.latitude >= minOf(a.latitude, b.latitude) - pad && p.latitude <= maxOf(a.latitude, b.latitude) + pad &&
-                p.longitude >= minOf(a.longitude, b.longitude) - pad && p.longitude <= maxOf(a.longitude, b.longitude) + pad &&
-                TdxRoadEvents.distanceToSegmentKm(p, a, b) <= km
+    /**
+     * 把路況配到導航路線上：路線每小段找旁邊（[km] 公里內）、方向相同、最近的路段，照它的級別分段。
+     * 回傳的點都在路線上，畫出來就是路線本身變色，不會多一條平行的線；反方向與橫向的路不算。
+     * TDX 臺北的線形照行車方向畫（2026-12 查證：成對的反向路段多半在左側）。
+     * 太短的段併進旁邊比較長的段，拉遠看才不會碎。只回傳車多與壅塞。
+     */
+    fun onRoute(segments: List<TrafficSegment>, path: List<LatLon>, km: Double = 0.03): List<TrafficSegment> {
+        if (path.size < 2 || segments.isEmpty()) return emptyList()
+        // 路段的每一小線段放進格子，只比對附近的，長途路線才不會算很久
+        val grid = HashMap<Pair<Int, Int>, MutableList<Edge>>()
+        segments.forEach { segment ->
+            segment.points.zipWithNext { a, b ->
+                val edge = Edge(a, b, bearing(a, b), segment.level)
+                for (i in cell(minOf(a.latitude, b.latitude))..cell(maxOf(a.latitude, b.latitude))) {
+                    for (j in cell(minOf(a.longitude, b.longitude))..cell(maxOf(a.longitude, b.longitude))) {
+                        grid.getOrPut(i to j) { mutableListOf() } += edge
+                    }
+                }
+            }
         }
-        return segments.filter { it.level != TrafficLevel.FREE }
-            .filter { segment -> segment.points.count(::near) * 2 >= segment.points.size }
+        fun levelAt(p: LatLon, heading: Double): TrafficLevel? {
+            var best: Edge? = null
+            var bestKm = km
+            for (i in cell(p.latitude) - 1..cell(p.latitude) + 1) for (j in cell(p.longitude) - 1..cell(p.longitude) + 1) {
+                grid[i to j]?.forEach { edge ->
+                    if (turn(edge.bearing, heading) > MAX_TURN) return@forEach
+                    val d = TdxRoadEvents.distanceToSegmentKm(p, edge.a, edge.b)
+                    if (d <= bestKm) {
+                        best = edge
+                        bestKm = d
+                    }
+                }
+            }
+            // 順暢和沒資料都是路線原本的顏色
+            return best?.level?.takeIf { it != TrafficLevel.FREE }
+        }
+
+        val runs = mutableListOf<Run>()
+        path.zipWithNext { a, b ->
+            val length = distanceKm(a, b)
+            if (length == 0.0) return@zipWithNext
+            val heading = bearing(a, b)
+            val steps = kotlin.math.ceil(length / STEP_KM).toInt()
+            for (k in 0 until steps) {
+                val from = between(a, b, k.toDouble() / steps)
+                val to = if (k == steps - 1) b else between(a, b, (k + 1.0) / steps)
+                val level = levelAt(between(a, b, (k + 0.5) / steps), heading)
+                val last = runs.lastOrNull()
+                if (last != null && last.level == level) {
+                    last.points += to
+                    last.km += length / steps
+                } else {
+                    runs += Run(level, mutableListOf(from, to), length / steps)
+                }
+            }
+        }
+        mergeShort(runs, (runs.sumOf { it.km } * SHORT_SHARE).coerceIn(SHORT_MIN_KM, SHORT_MAX_KM))
+        return runs.mapNotNull { run -> run.level?.let { TrafficSegment(run.points.toList(), it) } }
     }
+
+    /** 從最短的開始，短於 [minKm] 的段併進旁邊比較長的那段 */
+    private fun mergeShort(runs: MutableList<Run>, minKm: Double) {
+        while (runs.size > 1) {
+            val i = runs.indices.minBy { runs[it].km }
+            if (runs[i].km >= minKm) return
+            val before = runs.getOrNull(i - 1)
+            val after = runs.getOrNull(i + 1)
+            val level = if (after == null || (before != null && before.km >= after.km)) before!!.level else after.level
+            // 併過去之後，兩邊同級的也接起來
+            var first = i
+            var last = i
+            if (before?.level == level) first = i - 1
+            if (after != null && after.level == level) last = i + 1
+            val merged = Run(level, runs[first].points.toMutableList(), runs[first].km)
+            for (k in first + 1..last) {
+                merged.points += runs[k].points.drop(1)
+                merged.km += runs[k].km
+            }
+            for (k in last downTo first) runs.removeAt(k)
+            runs.add(first, merged)
+        }
+    }
+
+    private class Edge(val a: LatLon, val b: LatLon, val bearing: Double, val level: TrafficLevel)
+    private class Run(val level: TrafficLevel?, val points: MutableList<LatLon>, var km: Double)
+
+    private fun cell(degrees: Double) = kotlin.math.floor(degrees / CELL).toInt()
+
+    private fun between(a: LatLon, b: LatLon, f: Double) =
+        LatLon(a.latitude + (b.latitude - a.latitude) * f, a.longitude + (b.longitude - a.longitude) * f)
+
+    private fun distanceKm(a: LatLon, b: LatLon) = CwaParser.distanceKm(a.latitude, a.longitude, b.latitude, b.longitude)
+
+    /** 兩點間的方位角（度）；路段很短，用平面近似 */
+    private fun bearing(a: LatLon, b: LatLon): Double = Math.toDegrees(
+        kotlin.math.atan2((b.longitude - a.longitude) * kotlin.math.cos(Math.toRadians(a.latitude)), b.latitude - a.latitude),
+    )
+
+    /** 兩個方位角差多少（0～180） */
+    private fun turn(a: Double, b: Double): Double = kotlin.math.abs(((a - b) % 360 + 540) % 360 - 180)
+
+    private const val CELL = 0.001
+    private const val STEP_KM = 0.02
+    private const val MAX_TURN = 40.0
+
+    /** 短於路線總長的 1.5%（150～500 公尺）就併掉 */
+    private const val SHORT_SHARE = 0.015
+    private const val SHORT_MIN_KM = 0.15
+    private const val SHORT_MAX_KM = 0.5
 }
