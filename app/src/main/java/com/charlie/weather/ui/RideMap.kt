@@ -237,6 +237,17 @@ private fun chineseLabels(style: Style) {
     }
 }
 
+/**
+ * 路線要接在哪個圖層上面：最後一個道路、鐵路或建物圖層。[layers] 是（圖層 id、是不是文字）由下到上。
+ * 不能用「第一個文字圖層的下面」：深色樣式的水域名稱排在道路前面，路線和路況會被道路蓋住。
+ * 也不能用「最後一個非文字圖層」：深色樣式的行政區界線排在路名後面，路線會蓋住路名。
+ */
+internal fun routeAnchor(layers: List<Pair<String, Boolean>>): String? =
+    layers.lastOrNull { (id, text) -> !text && ROAD_LAYERS.any(id::startsWith) }?.first
+        ?: layers.lastOrNull { (_, text) -> !text }?.first
+
+private val ROAD_LAYERS = listOf("highway", "road", "railway", "tunnel", "bridge", "building")
+
 private fun addRouteLayers(style: Style, dark: Boolean) {
     style.addSource(GeoJsonSource(ROUTE_SOURCE, lineJson(emptyList())))
     style.addSource(GeoJsonSource(RAIN_SOURCE, pointsJson(emptyList())))
@@ -293,20 +304,12 @@ private fun addRouteLayers(style: Style, dark: Boolean) {
         PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
         PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
     )
-    // 路線與路況畫在路名下面，路名才不會被蓋住
-    val firstLabel = style.layers.firstOrNull { it is SymbolLayer }?.id
-    if (firstLabel != null) {
-        style.addLayerBelow(cloud, firstLabel)
-        style.addLayerBelow(rainBand, firstLabel)
-        style.addLayerBelow(casing, firstLabel)
-        style.addLayerBelow(line, firstLabel)
-        style.addLayerBelow(traffic, firstLabel)
-    } else {
-        style.addLayer(cloud)
-        style.addLayer(rainBand)
-        style.addLayer(casing)
-        style.addLayer(line)
-        style.addLayer(traffic)
+    // 路線與路況接在最上面那個道路圖層的上面，路名的下面（見 routeAnchor）
+    val ours = listOf(cloud, rainBand, casing, line, traffic)
+    var below = routeAnchor(style.layers.map { it.id to (it is SymbolLayer) })
+    ours.forEach { layer ->
+        below?.let { style.addLayerAbove(layer, it) } ?: style.addLayer(layer)
+        below = layer.id
     }
     // 目前位置在最上面（蓋過路名也沒關係）
     style.addLayer(me)

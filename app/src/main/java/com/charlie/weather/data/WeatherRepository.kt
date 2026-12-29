@@ -36,9 +36,9 @@ class WeatherRepository private constructor(context: Context) {
         TdxTraffic(it, BuildConfig.TDX_CLIENT_SECRET, context.cacheDir)
     }
 
-    /** 外框內的即時路況（TDX）；沒有金鑰或查不到時是空的 */
-    suspend fun traffic(south: Double, west: Double, north: Double, east: Double): List<TrafficSegment> =
-        traffic?.segments(south, west, north, east).orEmpty()
+    /** 外框內的即時路況（TDX）；沒有金鑰或查不到時是空的，並附上原因 */
+    suspend fun traffic(south: Double, west: Double, north: Double, east: Double): TrafficResult =
+        traffic?.segments(south, west, north, east) ?: TrafficResult(emptyList(), TdxTraffic.NO_KEY)
 
     private val speedCameras = SpeedCameraRepository(context.filesDir)
     val cameraReports = CameraReportRepository(context)

@@ -18,6 +18,9 @@ enum class TrafficLevel { FREE, SLOW, JAM }
 
 data class TrafficSegment(val points: List<LatLon>, val level: TrafficLevel)
 
+/** 一次查詢的結果；[note] 是畫面上要說的原因（查到路況時為 null），截圖就看得出為什麼沒有路況 */
+data class TrafficResult(val segments: List<TrafficSegment>, val note: String? = null)
+
 /**
  * 交通部 TDX 的即時路況（發布路段的壅塞級別）：國道、省道，以及有提供的縣市市區道路
  * （TDX 目前有臺北、基隆、桃園、臺中、臺南、高雄、宜蘭、苗栗、彰化、雲林、屏東；沒有新北、新竹）。
@@ -35,31 +38,37 @@ class TdxTraffic(
     private val live = mutableMapOf<String, Pair<Long, Map<String, TrafficLevel>>>()
 
     /** 外框（南、西、北、東）內有路況的路段 */
-    suspend fun segments(south: Double, west: Double, north: Double, east: Double): List<TrafficSegment> = lock.withLock {
-        if (clientId.isBlank() || clientSecret.isBlank()) return@withLock emptyList()
+    suspend fun segments(south: Double, west: Double, north: Double, east: Double): TrafficResult = lock.withLock {
+        if (clientId.isBlank() || clientSecret.isBlank()) return@withLock TrafficResult(emptyList(), NO_KEY)
         val sources = sourcesFor(south, west, north, east)
         val result = mutableListOf<TrafficSegment>()
+        val failures = mutableListOf<String>()
         for (source in sources) {
             val shape = try {
                 shapesOf(source)
             } catch (e: IOException) {
+                failures += "${label(source)}路段 ${e.message ?: "連線失敗"}"
                 continue
             } catch (e: org.json.JSONException) {
+                failures += "${label(source)}路段格式不符"
                 continue
             }
             val levels = try {
                 liveOf(source)
             } catch (e: IOException) {
+                failures += "${label(source)}即時 ${e.message ?: "連線失敗"}"
                 live[source]?.second ?: continue
             } catch (e: org.json.JSONException) {
+                failures += "${label(source)}即時格式不符"
                 live[source]?.second ?: continue
             }
             levels.forEach { (id, level) ->
                 val points = shape[id] ?: return@forEach
                 if (points.any { it.latitude in south..north && it.longitude in west..east }) result += TrafficSegment(points, level)
             }
+            if (levels.isNotEmpty() && shape.isNotEmpty() && levels.keys.none { it in shape }) failures += "${label(source)}路段代碼對不上"
         }
-        result
+        TrafficResult(result, note(result.isNotEmpty(), failures))
     }
 
     private suspend fun shapesOf(source: String): Map<String, List<LatLon>> {
@@ -98,7 +107,7 @@ class TdxTraffic(
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
                 conn.outputStream.use { it.write(body.toByteArray()) }
-                if (conn.responseCode !in 200..299) throw IOException("HTTP ${conn.responseCode}")
+                if (conn.responseCode !in 200..299) throw IOException("登入 HTTP ${conn.responseCode}")
                 conn.inputStream.bufferedReader().use { it.readText() }
             } finally {
                 conn.disconnect()
@@ -133,6 +142,33 @@ class TdxTraffic(
     }
 
     companion object {
+        const val NO_KEY = "沒有 TDX 金鑰"
+
+        private fun label(source: String): String = when {
+            source == "Freeway" -> "國道"
+            source == "Highway" -> "省道"
+            else -> CITY_NAMES[source.removePrefix("City/")] ?: source
+        }
+
+        /** 沒查到路況時的原因：額度、金鑰、連線失敗，或這附近本來就沒有發布路段 */
+        fun note(found: Boolean, failures: List<String>): String? {
+            if (found && failures.isEmpty()) return null
+            val text = failures.joinToString("、")
+            return when {
+                failures.any { "HTTP 429" in it } -> "TDX 查詢次數用完，稍後再試"
+                failures.any { "HTTP 401" in it || "HTTP 403" in it } -> "TDX 金鑰無效（$text）"
+                failures.isNotEmpty() && !found -> "路況查詢失敗：$text"
+                failures.isNotEmpty() -> "部分路況查不到：$text"
+                else -> "這附近沒有 TDX 路況資料"
+            }
+        }
+
+        private val CITY_NAMES = mapOf(
+            "Taipei" to "臺北", "Keelung" to "基隆", "Taoyuan" to "桃園", "Taichung" to "臺中", "Tainan" to "臺南",
+            "Kaohsiung" to "高雄", "YilanCounty" to "宜蘭", "MiaoliCounty" to "苗栗", "ChanghuaCounty" to "彰化",
+            "YunlinCounty" to "雲林", "PingtungCounty" to "屏東",
+        )
+
         private const val TOKEN_URL = "https://tdx.transportdata.tw/auth/realms/TDXConnect/protocol/openid-connect/token"
         private const val BASE = "https://tdx.transportdata.tw/api/basic/v2/Road/Traffic"
         private const val LIVE_MS = 2 * 60_000L
@@ -222,9 +258,16 @@ object TrafficArea {
     }
 
     /** 路線旁（路段一半以上的點在路線 [km] 公里內）而且車多或壅塞的路段 */
-    fun alongRoute(segments: List<TrafficSegment>, path: List<LatLon>, km: Double = 0.03): List<TrafficSegment> =
-        segments.filter { it.level != TrafficLevel.FREE }.filter { segment ->
-            val near = segment.points.count { p -> path.zipWithNext().any { (a, b) -> TdxRoadEvents.distanceToSegmentKm(p, a, b) <= km } }
-            near * 2 >= segment.points.size
+    fun alongRoute(segments: List<TrafficSegment>, path: List<LatLon>, km: Double = 0.03): List<TrafficSegment> {
+        val pairs = path.zipWithNext()
+        // 先用外框排除遠的路線段，長途路線（幾千個點）才不會算很久
+        val pad = km / 100
+        fun near(p: LatLon) = pairs.any { (a, b) ->
+            p.latitude >= minOf(a.latitude, b.latitude) - pad && p.latitude <= maxOf(a.latitude, b.latitude) + pad &&
+                p.longitude >= minOf(a.longitude, b.longitude) - pad && p.longitude <= maxOf(a.longitude, b.longitude) + pad &&
+                TdxRoadEvents.distanceToSegmentKm(p, a, b) <= km
         }
+        return segments.filter { it.level != TrafficLevel.FREE }
+            .filter { segment -> segment.points.count(::near) * 2 >= segment.points.size }
+    }
 }
