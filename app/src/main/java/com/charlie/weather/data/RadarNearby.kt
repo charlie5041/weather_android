@@ -44,9 +44,9 @@ object RadarNearby {
                 ?: return NearbyRain("附近 $range 公里沒有雨", note)
             return NearbyRain("${rain.direction}邊約 ${km(rain)} 公里有雨", note)
         }
-        // 連續兩點都沒雨才算離開雨區，中間一小格空隙不算
+        // 連續三點（約 4 公里）都沒雨才算離開雨區；斜向走時同一格空隙會取到兩點
         val dry = rays.mapNotNull { ray ->
-            ray.zipWithNext().firstOrNull { (a, b) -> a.mm < RainNowcast.WET_MM && b.mm < RainNowcast.WET_MM }?.first
+            ray.windowed(3).firstOrNull { w -> w.all { it.mm < RainNowcast.WET_MM } }?.first()
         }.minByOrNull { it.km }
         val heavier = rays.flatten().filter { it.mm >= HEAVIER_MM && it.mm >= mmHere * 2 }.minByOrNull { it.km }
         return NearbyRain(
