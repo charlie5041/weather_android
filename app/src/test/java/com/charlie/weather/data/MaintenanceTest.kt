@@ -96,19 +96,18 @@ class MaintenanceTest {
     }
 
     @Test
-    fun parkingIsLatestJourneyEndUnlessHomeOldOrDismissed() {
+    fun parkingIsLatestJourneyEndUnlessHomeOrOld() {
         val now = 10 * day
         val office = LatLon(25.08, 121.57)
         val home = LatLon(25.00, 121.50)
         val toOffice = journey("2", now - 2 * hour, 12.0, 30, end = office)
         val older = journey("1", now - 5 * hour, 12.0, 30, end = home)
-        val spot = Parking.spot(listOf(older, toOffice), homes = listOf(home), dismissedJourneyId = null, now = now)
+        val spot = Parking.spot(listOf(older, toOffice), homes = listOf(home), now = now)
         assertEquals("2", spot?.journeyId)
         assertEquals(office, spot?.position)
 
-        assertNull(Parking.spot(listOf(toOffice), listOf(home), dismissedJourneyId = "2", now = now))
-        assertNull(Parking.spot(listOf(toOffice), listOf(office), dismissedJourneyId = null, now = now))
-        assertNull(Parking.spot(listOf(toOffice), emptyList(), dismissedJourneyId = null, now = now + 4 * day))
+        assertNull(Parking.spot(listOf(toOffice), listOf(office), now = now))
+        assertNull(Parking.spot(listOf(toOffice), emptyList(), now = now + 4 * day))
         assertTrue(Parking.navigationUri(spot!!).contains("travelmode=walking"))
     }
 

@@ -274,10 +274,12 @@ fun WeatherApp(
     LaunchedEffect(journeysVersion) { garage = AppSettings(context).garage }
     val garageInfo = remember(garage, journeys) { garageSummary(garage, journeys) }
     var showGarage by rememberSaveable { mutableStateOf(false) }
-    var dismissedParking by remember { mutableStateOf(AppSettings(context).dismissedParkingJourney) }
-    val parking = remember(journeys, cities, dismissedParking) {
+    var showParkingCard by remember { mutableStateOf(AppSettings(context).showParkingCard) }
+    LaunchedEffect(settingsVersion) { showParkingCard = AppSettings(context).showParkingCard }
+    val parking = remember(journeys, cities, showParkingCard) {
+        if (!showParkingCard) return@remember null
         val homes = cities.filter { it.label == Commute.HOME }.map { LatLon(it.latitude, it.longitude) }
-        Parking.spot(journeys, homes, dismissedParking)
+        Parking.spot(journeys, homes)
     }
     var parkingAddress by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(parking?.journeyId) {
@@ -437,9 +439,9 @@ fun WeatherApp(
                         parking = parking,
                         parkingAddress = parkingAddress,
                         onNavigateParking = { spot -> openMapsUri(context, Parking.navigationUri(spot)) },
-                        onDismissParking = { spot ->
-                            dismissedParking = spot.journeyId
-                            AppSettings(context).dismissedParkingJourney = spot.journeyId
+                        onDismissParking = {
+                            showParkingCard = false
+                            AppSettings(context).showParkingCard = false
                         },
                     )
                 }
