@@ -30,6 +30,9 @@ class MainActivity : ComponentActivity() {
     /** 從通知的「開始騎乘」開啟：路線查好後直接開始騎乘中模式 */
     private var startFavoriteRide by mutableStateOf(false)
 
+    /** 要直接打開導航畫面（騎乘中才有作用；模擬器自動測試用） */
+    private var openRide by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -44,6 +47,7 @@ class MainActivity : ComponentActivity() {
             sharedText = sharedTextOf(intent)
             openFavoriteIfAsked(intent)
             startDriveIfAsked(intent)
+            openRide = intent.getBooleanExtra(EXTRA_OPEN_RIDE, false)
         }
         setContent {
             WeatherApp(
@@ -55,6 +59,8 @@ class MainActivity : ComponentActivity() {
                     favoriteRouteId = null
                     startFavoriteRide = false
                 },
+                openRide = openRide,
+                onOpenRideHandled = { openRide = false },
             )
         }
     }
@@ -64,6 +70,7 @@ class MainActivity : ComponentActivity() {
         sharedTextOf(intent)?.let { sharedText = it }
         openFavoriteIfAsked(intent)
         startDriveIfAsked(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_RIDE, false)) openRide = true
     }
 
     /** 點常用路線通知（或通知上的「開始騎乘」）開啟時要開的路線 */
@@ -91,6 +98,9 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val ACTION_START_DRIVE = "com.charlie.weather.START_DRIVE"
+
+        /** 開啟時直接顯示導航畫面（騎乘中才有作用） */
+        const val EXTRA_OPEN_RIDE = "open_ride"
     }
 
     private fun sharedTextOf(intent: Intent?): String? =
