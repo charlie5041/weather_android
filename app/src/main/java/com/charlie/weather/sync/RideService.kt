@@ -819,7 +819,19 @@ class RideService : Service() {
         location ?: return
         val now = LocalDateTime.now()
         val progress = RideTracker.progress(data.path, LatLon(location.latitude, location.longitude))
-        val computed = RideTracker.status(data, progress, now)
+        // 先算目前位置的天氣：已經在下雨時，通知不能說「可能下雨」
+        nowWeather = routeWeather(data, progress.fraction, location, now)?.let { NowWeather(it.temperature, it.weatherCode, it.rainMm, it.wet) } ?: nowWeather
+        val rainingHere = nowWeather?.wet == true
+        // 距離與時間用導航路線算，和底部的抵達一致（天氣的路線和導航路線不一定是同一條）
+        val along = navRoute?.let { r ->
+            NavAlong(r, navInstruction?.let { (r.lengthM - it.remainingM).coerceAtLeast(0.0) } ?: NavGuide.locate(r, LatLon(location.latitude, location.longitude)).alongM)
+        }
+        val motorTraffic = routeTraffic.takeIf { data.mode == TravelMode.CAR || data.mode == TravelMode.SCOOTER }.orEmpty()
+        val computed = RideTracker.status(
+            data, progress, now,
+            nav = along, instruction = navInstruction.takeIf { along != null }, traffic = motorTraffic,
+            rainingHere = rainingHere, hereMm = nowWeather?.rainMm,
+        )
         if (!computed.arrived) leftDestination = true
         // 按「開始」時人已經在終點附近：照常打開地圖並說明，離開終點附近後才開始判斷抵達
         val status = if (computed.arrived && !leftDestination) {
@@ -832,21 +844,18 @@ class RideService : Service() {
             computed
         }
         notify(ID_ONGOING, ongoing(status.title, status.text))
-        nowWeather = routeWeather(data, progress.fraction, location, now)?.let { NowWeather(it.temperature, it.weatherCode, it.rainMm, it.wet) } ?: nowWeather
         RideTracker.whole(data, progress.fraction, now).let { whole ->
-            // 距離與時間用導航路線算，和底部的抵達一致（天氣的路線和導航路線不一定是同一條）
-            val nav = navRoute
-            val along = nav?.let { r -> navInstruction?.let { (r.lengthM - it.remainingM).coerceAtLeast(0.0) } ?: NavGuide.locate(r, LatLon(location.latitude, location.longitude)).alongM }
             aheadItems = RideAhead.items(
                 whole, progress.fraction, routeCameras, now,
-                nav = nav?.let { NavAlong(it, along ?: 0.0) },
-                rainingHere = nowWeather?.wet == true,
-                traffic = routeTraffic.takeIf { data.mode == TravelMode.CAR || data.mode == TravelMode.SCOOTER }.orEmpty(),
+                nav = along,
+                rainingHere = rainingHere,
+                hereMm = nowWeather?.rainMm,
+                traffic = motorTraffic,
             )
             val hereKm = data.path.distanceKm * progress.fraction
             camerasAhead = routeCameras.filter { it.distanceKm >= hereKm - 0.02 }.sortedBy { it.distanceKm }.take(MAX_CAMERA_MARKERS).map { it.camera }
             rainSpots = RideAhead.rainSpots(whole, progress.fraction)
-            rainLines = RideAhead.rainLines(whole, progress.fraction, nav)
+            rainLines = RideAhead.rainLines(whole, progress.fraction, navRoute)
         }
         publish(status.title, status.text)
         sampleWeather(data, progress.fraction, location, now)
@@ -861,8 +870,8 @@ class RideService : Service() {
                     NotificationCompat.Builder(this, WeatherNotifier.CHANNEL_RIDE_ALERT)
                         .setSmallIcon(R.drawable.ic_stat_weather)
                         .setContentTitle("☔ ${status.title}")
-                        .setContentText(status.text)
-                        .setStyle(NotificationCompat.BigTextStyle().bigText(status.text))
+                        .setContentText(status.rainText ?: status.text)
+                        .setStyle(NotificationCompat.BigTextStyle().bigText(status.rainText ?: status.text))
                         .setContentIntent(openApp())
                         .setAutoCancel(true)
                         .build(),

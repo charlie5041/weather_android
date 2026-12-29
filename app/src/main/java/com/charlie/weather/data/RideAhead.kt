@@ -46,6 +46,8 @@ object RideAhead {
         now: LocalDateTime,
         nav: NavAlong? = null,
         rainingHere: Boolean = false,
+        /** 目前位置的雨量（mm），用來判斷前方是不是變大 */
+        hereMm: Double? = null,
         /** 導航路線上車多與壅塞的段（有 [nav] 才用） */
         traffic: List<RouteTraffic> = emptyList(),
     ): List<AheadItem> {
@@ -53,18 +55,8 @@ object RideAhead {
         val here = data.path.distanceKm * fraction
         val remaining = nav?.let { ((it.route.lengthM - it.alongM) / 1000).coerceAtLeast(0.0) }
             ?: (data.path.distanceKm - here).coerceAtLeast(0.0)
-        // 某個位置離目前位置幾公里：有導航路線就投影上去算
-        fun kmTo(position: LatLon, routeKm: Double): Double {
-            if (nav == null || nav.route.points.size < 2) return (routeKm - here).coerceAtLeast(0.0)
-            val at = NavGuide.locate(nav.route, position)
-            if (at.offRouteM > OFF_NAV_M) return (routeKm - here).coerceAtLeast(0.0)
-            return ((at.alongM - nav.alongM) / 1000).coerceAtLeast(0.0)
-        }
-        fun etaOf(stop: RouteStop, km: Double): LocalDateTime {
-            val route = nav?.route ?: return stop.eta
-            if (route.lengthM <= 0) return stop.eta
-            return now.plusSeconds((route.durationMinutes * 60 * (km * 1000 / route.lengthM)).toLong())
-        }
+        fun kmTo(position: LatLon, routeKm: Double) = kmTo(position, routeKm - here, nav)
+        fun etaOf(stop: RouteStop, km: Double) = etaOf(stop, km, now, nav, traffic)
         fun clock(t: LocalDateTime) = "約 %02d:%02d".format(Locale.US, t.hour, t.minute)
         val list = mutableListOf<AheadItem>()
         val ahead = forecast.stops.withIndex().filter { it.value.point.fraction >= fraction - 1e-9 }
@@ -92,7 +84,7 @@ object RideAhead {
         }
         if (rainingHere) {
             // 已經在下雨：說前方雨會變大的地方，沒有的話說雨停的地方
-            val heavy = ahead.firstOrNull { it.value.wet && it.value.rainLevel == RainLevel.HEAVY }?.value
+            val heavy = ahead.firstOrNull { it.value.heavierThan(hereMm) }?.value
             val dry = ahead.firstOrNull { !it.value.wet }?.value
             val stop = heavy ?: dry
             if (stop != null) {
@@ -107,7 +99,7 @@ object RideAhead {
             }
         } else {
             ahead.firstOrNull { it.value.wet }?.value?.let { stop ->
-                val heavy = stop.rainLevel == RainLevel.HEAVY
+                val heavy = stop.heavyRain
                 val km = kmTo(stop.point.position, stop.point.distanceKm)
                 list += AheadItem(
                     AheadKind.RAIN,
@@ -143,6 +135,22 @@ object RideAhead {
             "抵達${data.to.displayName}",
             clock(arrival),
         )
+    }
+
+    /** 某個位置離目前位置幾公里：有導航路線就投影上去算，沒有或離太遠時用 [otherwise]（天氣路線上的距離） */
+    fun kmTo(position: LatLon, otherwise: Double, nav: NavAlong?): Double {
+        if (nav == null || nav.route.points.size < 2) return otherwise.coerceAtLeast(0.0)
+        val at = NavGuide.locate(nav.route, position)
+        if (at.offRouteM > OFF_NAV_M) return otherwise.coerceAtLeast(0.0)
+        return ((at.alongM - nav.alongM) / 1000).coerceAtLeast(0.0)
+    }
+
+    /** 走到 [km] 公里外的 [stop] 是幾點：有導航路線時用它的時間，加上這段路況多花的 */
+    fun etaOf(stop: RouteStop, km: Double, now: LocalDateTime, nav: NavAlong?, traffic: List<RouteTraffic>): LocalDateTime {
+        val route = nav?.route ?: return stop.eta
+        if (route.lengthM <= 0) return stop.eta
+        val delay = TrafficArea.delayAhead(traffic, nav.alongM) - TrafficArea.delayAhead(traffic, nav.alongM + km * 1000)
+        return now.plusSeconds(((route.durationMinutes * (km * 1000 / route.lengthM) + delay) * 60).toLong())
     }
 
     /**

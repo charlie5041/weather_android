@@ -178,11 +178,13 @@ class ClimbCounter(private val thresholdM: Double = 5.0, private val window: Int
 data class RideStatus(
     val title: String,
     val text: String,
-    /** 前方第一個會下雨的點；沒有時為 null */
+    /** 前方第一個會下雨（已經在下雨時是雨變大）的點；沒有時為 null */
     val rainAhead: RouteStop?,
     /** 幾分鐘後會遇到雨（[rainAhead] 的經過時間） */
     val minutesToRain: Long?,
     val arrived: Boolean,
+    /** 只有雨的那一句；下雨提醒會留在通知欄，不放很快過期的剩餘公里和抵達時間 */
+    val rainText: String? = null,
 )
 
 /**
@@ -243,27 +245,61 @@ object RideTracker {
         return RoutePlanner.evaluate(data, virtualDeparture, now)
     }
 
-    fun status(data: RouteData, progress: RideProgress, now: LocalDateTime): RideStatus {
-        val arrival = now.plusSeconds((data.path.durationMinutes * 60 * (1 - progress.fraction)).roundToLong())
-        val remain = "還有 %.1f 公里，約 %02d:%02d 抵達".format(Locale.US, progress.remainingKm, arrival.hour, arrival.minute)
+    /**
+     * 通知與橫條的文字。有 [nav]、[instruction] 時距離和時間都用導航路線算，和畫面同一組數字。
+     * [rainingHere] 目前位置正在下雨（雨量 [hereMm]）：不說「可能下雨」，改說前方變大或雨停，
+     * 而且只有變大才算需要提醒（[RideStatus.rainAhead]）。
+     */
+    fun status(
+        data: RouteData,
+        progress: RideProgress,
+        now: LocalDateTime,
+        nav: NavAlong? = null,
+        instruction: NavInstruction? = null,
+        traffic: List<RouteTraffic> = emptyList(),
+        rainingHere: Boolean = false,
+        hereMm: Double? = null,
+    ): RideStatus {
+        val minutesLeft = instruction?.remainingMinutes ?: (data.path.durationMinutes * (1 - progress.fraction))
+        val kmLeft = instruction?.let { it.remainingM / 1000 } ?: progress.remainingKm
+        val arrival = now.plusSeconds((minutesLeft * 60).toLong())
+        val remain = "還有 %.1f 公里，約 %02d:%02d 抵達".format(Locale.US, kmLeft, arrival.hour, arrival.minute)
         if (progress.remainingKm <= arriveKm(data.path.distanceKm)) {
             return RideStatus("已抵達${data.to.displayName}", "沿路提醒已結束", null, null, arrived = true)
         }
         val stops = ahead(data, progress.fraction, now).stops
-        val rain = stops.firstOrNull { it.wet }
         val offRoute = if (progress.offRouteKm > OFF_ROUTE_KM) "已偏離路線，依最近的路段估計。" else ""
+        fun kmTo(stop: RouteStop) =
+            RideAhead.kmTo(stop.point.position, stop.point.distanceKm - (data.path.distanceKm - progress.remainingKm), nav)
+        fun minutesTo(stop: RouteStop) =
+            Duration.between(now, RideAhead.etaOf(stop, kmTo(stop), now, nav, traffic)).toMinutes().coerceAtLeast(0)
+        fun where(stop: RouteStop) = stop.place ?: "前方 %.1f 公里處".format(Locale.US, kmTo(stop))
+        fun amount(stop: RouteStop) =
+            stop.nowcastMm?.let { "雷達預估 1 小時 %.1f mm".format(Locale.US, it) } ?: "降雨機率 ${stop.probability}%"
+        if (rainingHere) {
+            val heavier = stops.firstOrNull { it.heavierThan(hereMm) }
+            if (heavier != null) {
+                val minutes = minutesTo(heavier)
+                val title = if (minutes <= 2) "雨正在變大" else "約 $minutes 分鐘後雨變大"
+                val rain = "${where(heavier)}一帶 · ${amount(heavier)}"
+                return RideStatus(title, "$offRoute$rain。$remain", heavier, minutes, arrived = false, rainText = rain)
+            }
+            val dry = stops.firstOrNull { !it.wet && (it.hour != null || it.nowcastMm != null) }
+            val title = if (dry != null) "下雨中，約 ${minutesTo(dry)} 分鐘後雨停" else "下雨中，沿路都有雨"
+            return RideStatus(title, offRoute + remain, null, null, arrived = false)
+        }
+        val rain = stops.firstOrNull { it.wet }
         if (rain == null) {
             val title = if (stops.any { it.hour == null && it.nowcastMm == null }) "前方部分路段暫無預報" else "前方不太會下雨"
             return RideStatus(title, offRoute + remain, null, null, arrived = false)
         }
-        val minutes = Duration.between(now, rain.eta).toMinutes().coerceAtLeast(0)
-        val where = rain.place ?: "前方 %.1f 公里處".format(Locale.US, (rain.point.distanceKm - (data.path.distanceKm - progress.remainingKm)).coerceAtLeast(0.0))
-        val amount = rain.nowcastMm?.let { "雷達預估 1 小時 %.1f mm".format(Locale.US, it) } ?: "降雨機率 ${rain.probability}%"
-        val heavy = rain.rainLevel == RainLevel.HEAVY
+        val minutes = minutesTo(rain)
+        val heavy = rain.heavyRain
         val title = when {
             minutes <= 2 -> if (heavy) "目前路段有大雨" else "目前路段可能下雨"
             else -> "約 $minutes 分鐘後${if (heavy) "有大雨" else "可能下雨"}"
         }
-        return RideStatus(title, "$offRoute${where}一帶 · $amount。$remain", rain, minutes, arrived = false)
+        val text = "${where(rain)}一帶 · ${amount(rain)}"
+        return RideStatus(title, "$offRoute$text。$remain", rain, minutes, arrived = false, rainText = text)
     }
 }
