@@ -73,6 +73,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * 前景服務持續取得位置，有兩種模式：
@@ -159,6 +160,9 @@ class RideService : Service() {
     private var navJob: Job? = null
     private var lastBearing: Float? = null
     private var offRouteFixes = 0
+
+    /** 這趟是否曾經離開過終點附近；一開始就在終點附近時不要馬上判定抵達而結束 */
+    private var leftDestination = false
     private var lastRerouteAt = 0L
 
     /** 行車提醒記錄足跡時用的雷達短時預報（騎乘中用路線資料裡的） */
@@ -256,6 +260,7 @@ class RideService : Service() {
         navNote = null
         offRouteFixes = 0
         lastBearing = null
+        leftDestination = false
         route?.let { data -> planNav(LatLon(data.from.latitude, data.from.longitude), null, "規劃路線中…") }
         loops = scope.launch {
             launch { refreshLoop() }
@@ -686,7 +691,18 @@ class RideService : Service() {
         location ?: return
         val now = LocalDateTime.now()
         val progress = RideTracker.progress(data.path, LatLon(location.latitude, location.longitude))
-        val status = RideTracker.status(data, progress, now)
+        val computed = RideTracker.status(data, progress, now)
+        if (!computed.arrived) leftDestination = true
+        // 按「開始」時人已經在終點附近：照常打開地圖並說明，離開終點附近後才開始判斷抵達
+        val status = if (computed.arrived && !leftDestination) {
+            computed.copy(
+                title = "已在${data.to.displayName}附近",
+                text = "離目的地不到 ${(RideTracker.arriveKm(data.path.distanceKm) * 1000).roundToInt()} 公尺。離開這附近後會開始導航；不需要就按結束。",
+                arrived = false,
+            )
+        } else {
+            computed
+        }
         notify(ID_ONGOING, ongoing(status.title, status.text))
         nowWeather = routeWeather(data, progress.fraction, location, now)?.let { NowWeather(it.temperature, it.weatherCode, it.rainMm, it.wet) } ?: nowWeather
         publish(status.title, status.text)
