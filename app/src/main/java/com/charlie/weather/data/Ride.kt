@@ -67,6 +67,12 @@ data class LiveRide(
     val navNote: String? = null,
     /** 目前位置的天氣（雷達優先，其次逐時預報）；還沒有資料時為 null */
     val weather: NowWeather? = null,
+    /** 有路線時「沿路前方」清單（依距離排序，抵達在最後） */
+    val ahead: List<AheadItem> = emptyList(),
+    /** 地圖上要畫雨的路段（還沒經過、預報會下雨的取樣點） */
+    val rainZones: List<List<LatLon>> = emptyList(),
+    /** 地圖上的即時路況（有路線時只放靠近路線、車多或壅塞的路段） */
+    val traffic: List<TrafficSegment> = emptyList(),
 ) {
     /** 現在的 GPS 訊號：畫面每秒重算，斷訊時不用等服務下次更新 */
     fun gps(now: Long): GpsSignal? =
@@ -214,10 +220,15 @@ object RideTracker {
 
     /** 從目前進度起的前方各點：假設照原本的行車時間騎完剩下的路 */
     fun ahead(data: RouteData, fraction: Double, now: LocalDateTime): RouteForecast {
+        val forecast = whole(data, fraction, now)
+        return forecast.copy(stops = forecast.stops.filter { it.point.fraction >= fraction - 1e-9 })
+    }
+
+    /** 同 [ahead] 但保留整條路線的點（順序與 data.weathers 一致） */
+    fun whole(data: RouteData, fraction: Double, now: LocalDateTime): RouteForecast {
         val seconds = data.path.durationMinutes * 60
         val virtualDeparture = now.minusSeconds((seconds * fraction).roundToLong())
-        val forecast = RoutePlanner.evaluate(data, virtualDeparture, now)
-        return forecast.copy(stops = forecast.stops.filter { it.point.fraction >= fraction - 1e-9 })
+        return RoutePlanner.evaluate(data, virtualDeparture, now)
     }
 
     fun status(data: RouteData, progress: RideProgress, now: LocalDateTime): RideStatus {

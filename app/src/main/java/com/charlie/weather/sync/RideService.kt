@@ -39,7 +39,11 @@ import com.charlie.weather.data.GpsSignal
 import com.charlie.weather.data.JourneyStore
 import com.charlie.weather.data.LatLon
 import com.charlie.weather.data.LocationProvider
+import com.charlie.weather.data.AheadItem
 import com.charlie.weather.data.NowWeather
+import com.charlie.weather.data.RideAhead
+import com.charlie.weather.data.TrafficArea
+import com.charlie.weather.data.TrafficSegment
 import com.charlie.weather.data.RainNowcast
 import com.charlie.weather.data.ReportResult
 import com.charlie.weather.data.LiveRide
@@ -170,6 +174,12 @@ class RideService : Service() {
 
     /** 目前位置的天氣，畫面顯示用 */
     private var nowWeather: NowWeather? = null
+
+    /** 有路線時「沿路前方」清單與要畫雨的路段 */
+    private var aheadItems: List<AheadItem> = emptyList()
+    private var rainZones: List<List<LatLon>> = emptyList()
+    /** 地圖上的即時路況 */
+    private var traffic: List<TrafficSegment> = emptyList()
     private val journeys by lazy { JourneyStore(this) }
 
     private var tts: TextToSpeech? = null
@@ -260,9 +270,13 @@ class RideService : Service() {
         navNote = null
         offRouteFixes = 0
         lastBearing = null
+        aheadItems = emptyList()
+        rainZones = emptyList()
         leftDestination = false
         route?.let { data -> planNav(LatLon(data.from.latitude, data.from.longitude), null, "規劃路線中…") }
+        traffic = emptyList()
         loops = scope.launch {
+            launch { trafficLoop() }
             launch { refreshLoop() }
             launch { cameraLoop() }
         }
@@ -325,6 +339,28 @@ class RideService : Service() {
      * 騎乘中：沒有新位置時也每 2 分鐘重算（時間在走），每 10 分鐘更新雷達短時預報。
      * 行車提醒：更新常駐通知，停留太久就結束。
      */
+    /**
+     * 即時路況每 2 分鐘更新：有導航路線時查路線經過的範圍，只留路線旁車多或壅塞的路段（路線本身是藍色）；
+     * 沒有路線時查目前位置附近約 2 公里，順暢的也畫。
+     */
+    private suspend fun trafficLoop() {
+        while (scope.isActive) {
+            val here = lastLocation?.let { LatLon(it.latitude, it.longitude) }
+            val path = navRoute?.points
+            val box = when {
+                path != null && path.size >= 2 -> TrafficArea.around(path, TRAFFIC_ROUTE_PAD_KM)
+                here != null -> TrafficArea.around(listOf(here), TRAFFIC_NEAR_KM)
+                else -> null
+            }
+            if (box != null && !paused) {
+                val found = runCatching { repository.traffic(box[0], box[1], box[2], box[3]) }.getOrDefault(emptyList())
+                traffic = withContext(Dispatchers.Default) { if (path != null && path.size >= 2) TrafficArea.alongRoute(found, path) else found }
+                _live.update { it?.copy(traffic = traffic) }
+            }
+            delay(TRAFFIC_MS)
+        }
+    }
+
     private suspend fun refreshLoop() {
         var lastRadar = 0L
         while (scope.isActive) {
@@ -705,6 +741,10 @@ class RideService : Service() {
         }
         notify(ID_ONGOING, ongoing(status.title, status.text))
         nowWeather = routeWeather(data, progress.fraction, location, now)?.let { NowWeather(it.temperature, it.weatherCode, it.rainMm, it.wet) } ?: nowWeather
+        RideTracker.whole(data, progress.fraction, now).let { whole ->
+            aheadItems = RideAhead.items(whole, progress.fraction, routeCameras, now)
+            rainZones = RideAhead.rainZones(whole, progress.fraction)
+        }
         publish(status.title, status.text)
         sampleWeather(data, progress.fraction, location, now)
         val rain = status.rainAhead
@@ -774,6 +814,9 @@ class RideService : Service() {
             navPath = navRoute?.points,
             navNote = navNote,
             weather = nowWeather,
+            ahead = aheadItems.takeIf { route != null }.orEmpty(),
+            rainZones = rainZones.takeIf { route != null }.orEmpty(),
+            traffic = traffic,
         )
     }
 
@@ -1118,6 +1161,9 @@ class RideService : Service() {
 
         /** 改道：連續這麼多筆 GPS 偏離路線、精度在這以內、兩次之間至少隔這麼久 */
         private const val LAST_KNOWN_MS = 10 * 60_000L
+        private const val TRAFFIC_MS = 2 * 60_000L
+        private const val TRAFFIC_ROUTE_PAD_KM = 0.3
+        private const val TRAFFIC_NEAR_KM = 2.0
         private const val NAV_ARRIVE_M = 50.0
         private const val REROUTE_FIXES = 3
         private const val REROUTE_ACCURACY_M = 30f

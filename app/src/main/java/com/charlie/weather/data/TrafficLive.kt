@@ -1,0 +1,230 @@
+package com.charlie.weather.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.zip.GZIPInputStream
+
+/** 路況：只分三級；沒有資料的路段不畫（不當成順暢） */
+enum class TrafficLevel { FREE, SLOW, JAM }
+
+data class TrafficSegment(val points: List<LatLon>, val level: TrafficLevel)
+
+/**
+ * 交通部 TDX 的即時路況（發布路段的壅塞級別）：國道、省道，以及有提供的縣市市區道路
+ * （TDX 目前有臺北、基隆、桃園、臺中、臺南、高雄、宜蘭、苗栗、彰化、雲林、屏東；沒有新北、新竹）。
+ * 路段線形是靜態資料，存在 [dir] 7 天；即時資料在記憶體快取 2 分鐘。
+ * 需要 TDX 的 Client Id／Secret（和道路事件同一組）；沒有或查詢失敗時沒有路況。
+ */
+class TdxTraffic(
+    private val clientId: String,
+    private val clientSecret: String,
+    private val dir: File,
+) {
+    private val lock = Mutex()
+    private var token: Pair<String, Long>? = null
+    private val shapes = mutableMapOf<String, Map<String, List<LatLon>>>()
+    private val live = mutableMapOf<String, Pair<Long, Map<String, TrafficLevel>>>()
+
+    /** 外框（南、西、北、東）內有路況的路段 */
+    suspend fun segments(south: Double, west: Double, north: Double, east: Double): List<TrafficSegment> = lock.withLock {
+        if (clientId.isBlank() || clientSecret.isBlank()) return@withLock emptyList()
+        val sources = sourcesFor(south, west, north, east)
+        val result = mutableListOf<TrafficSegment>()
+        for (source in sources) {
+            val shape = try {
+                shapesOf(source)
+            } catch (e: IOException) {
+                continue
+            } catch (e: org.json.JSONException) {
+                continue
+            }
+            val levels = try {
+                liveOf(source)
+            } catch (e: IOException) {
+                live[source]?.second ?: continue
+            } catch (e: org.json.JSONException) {
+                live[source]?.second ?: continue
+            }
+            levels.forEach { (id, level) ->
+                val points = shape[id] ?: return@forEach
+                if (points.any { it.latitude in south..north && it.longitude in west..east }) result += TrafficSegment(points, level)
+            }
+        }
+        result
+    }
+
+    private suspend fun shapesOf(source: String): Map<String, List<LatLon>> {
+        shapes[source]?.let { return it }
+        val file = File(dir, "traffic-shape-${source.replace('/', '-')}.json")
+        val text = if (file.exists() && System.currentTimeMillis() - file.lastModified() < SHAPE_MS) {
+            file.readText()
+        } else {
+            try {
+                get("$BASE/SectionShape/$source?\$format=JSON").also { dir.mkdirs(); file.writeText(it) }
+            } catch (e: IOException) {
+                // 下載失敗時用舊檔
+                if (file.exists()) file.readText() else throw e
+            }
+        }
+        return parseShapes(text).also { shapes[source] = it }
+    }
+
+    private suspend fun liveOf(source: String): Map<String, TrafficLevel> {
+        live[source]?.takeIf { System.currentTimeMillis() - it.first < LIVE_MS }?.let { return it.second }
+        val levels = parseLive(get("$BASE/Live/$source?\$format=JSON&\$select=SectionID,CongestionLevel"))
+        live[source] = System.currentTimeMillis() to levels
+        return levels
+    }
+
+    private suspend fun accessToken(): String {
+        token?.takeIf { System.currentTimeMillis() < it.second }?.let { return it.first }
+        val body = "grant_type=client_credentials&client_id=${URLEncoder.encode(clientId, "UTF-8")}" +
+            "&client_secret=${URLEncoder.encode(clientSecret, "UTF-8")}"
+        val text = withContext(Dispatchers.IO) {
+            val conn = URL(TOKEN_URL).openConnection() as HttpURLConnection
+            try {
+                conn.connectTimeout = 10_000
+                conn.readTimeout = 15_000
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                conn.outputStream.use { it.write(body.toByteArray()) }
+                if (conn.responseCode !in 200..299) throw IOException("HTTP ${conn.responseCode}")
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } finally {
+                conn.disconnect()
+            }
+        }
+        val json = JSONObject(text)
+        val value = json.getString("access_token")
+        token = value to System.currentTimeMillis() + (json.optLong("expires_in", 3600) - 60) * 1000
+        return value
+    }
+
+    private suspend fun get(url: String): String {
+        val bearer = try {
+            accessToken()
+        } catch (e: org.json.JSONException) {
+            throw IOException(e)
+        }
+        return withContext(Dispatchers.IO) {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            try {
+                conn.connectTimeout = 10_000
+                conn.readTimeout = 30_000
+                conn.setRequestProperty("Authorization", "Bearer $bearer")
+                conn.setRequestProperty("Accept-Encoding", "gzip")
+                if (conn.responseCode !in 200..299) throw IOException("HTTP ${conn.responseCode}")
+                val stream = if (conn.contentEncoding.equals("gzip", ignoreCase = true)) GZIPInputStream(conn.inputStream) else conn.inputStream
+                stream.bufferedReader().use { it.readText() }
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    companion object {
+        private const val TOKEN_URL = "https://tdx.transportdata.tw/auth/realms/TDXConnect/protocol/openid-connect/token"
+        private const val BASE = "https://tdx.transportdata.tw/api/basic/v2/Road/Traffic"
+        private const val LIVE_MS = 2 * 60_000L
+        private const val SHAPE_MS = 7 * 24 * 60 * 60_000L
+
+        /** 有市區即時路況的縣市與大約的外框（南、西、北、東），只用來決定要查哪些縣市 */
+        private val CITIES = mapOf(
+            "Taipei" to doubleArrayOf(24.96, 121.45, 25.21, 121.67),
+            "Keelung" to doubleArrayOf(25.05, 121.62, 25.20, 121.82),
+            "Taoyuan" to doubleArrayOf(24.58, 120.98, 25.13, 121.48),
+            "Taichung" to doubleArrayOf(23.99, 120.45, 24.45, 121.45),
+            "Tainan" to doubleArrayOf(22.88, 120.02, 23.42, 120.66),
+            "Kaohsiung" to doubleArrayOf(22.45, 120.17, 23.30, 120.95),
+            "YilanCounty" to doubleArrayOf(24.30, 121.30, 24.99, 121.98),
+            "MiaoliCounty" to doubleArrayOf(24.25, 120.62, 24.75, 121.25),
+            "ChanghuaCounty" to doubleArrayOf(23.79, 120.23, 24.21, 120.70),
+            "YunlinCounty" to doubleArrayOf(23.50, 120.12, 23.85, 120.75),
+            "PingtungCounty" to doubleArrayOf(21.89, 120.40, 22.90, 120.92),
+        )
+
+        /** 外框會用到的資料來源：國道、省道一定查，市區只查外框有碰到的縣市 */
+        fun sourcesFor(south: Double, west: Double, north: Double, east: Double): List<String> =
+            listOf("Freeway", "Highway") + CITIES.filter { (_, b) -> south <= b[2] && north >= b[0] && west <= b[3] && east >= b[1] }
+                .keys.map { "City/$it" }
+
+        /**
+         * 壅塞級別轉成三級。TDX 各機關的級別定義不同，但都是 1 最順暢、數字越大越塞；
+         * -1 是道路封閉（當成壅塞）；0、-99（資料異常）或沒有值時不畫。
+         */
+        fun level(congestion: Int?): TrafficLevel? = when {
+            congestion == null -> null
+            congestion == -1 -> TrafficLevel.JAM
+            congestion <= 0 -> null
+            congestion == 1 -> TrafficLevel.FREE
+            congestion == 2 -> TrafficLevel.SLOW
+            else -> TrafficLevel.JAM
+        }
+
+        /** TDX 的回應是包了一層的物件（資料陣列在其中一個欄位），也接受直接是陣列 */
+        private fun items(json: String): JSONArray {
+            val trimmed = json.trimStart()
+            if (trimmed.startsWith("[")) return JSONArray(trimmed)
+            val obj = JSONObject(trimmed)
+            obj.optJSONArray("Items")?.let { return it }
+            obj.keys().forEach { key -> obj.optJSONArray(key)?.let { return it } }
+            return JSONArray()
+        }
+
+        fun parseLive(json: String): Map<String, TrafficLevel> {
+            val array = items(json)
+            val result = mutableMapOf<String, TrafficLevel>()
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val id = item.optString("SectionID").takeIf { it.isNotBlank() } ?: continue
+                val congestion = if (item.has("CongestionLevel")) item.optString("CongestionLevel").toIntOrNull() else null
+                level(congestion)?.let { result[id] = it }
+            }
+            return result
+        }
+
+        fun parseShapes(json: String): Map<String, List<LatLon>> {
+            val array = items(json)
+            val result = mutableMapOf<String, List<LatLon>>()
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val id = item.optString("SectionID").takeIf { it.isNotBlank() } ?: continue
+                val points = TdxRoadEvents.wkt(item.optString("Geometry"))
+                if (points.size >= 2) result[id] = points
+            }
+            return result
+        }
+    }
+}
+
+/** 查路況的範圍與「路線旁」的判斷 */
+object TrafficArea {
+    /** 點或路線的外框（南、西、北、東），四周加 [padKm] 公里 */
+    fun around(points: List<LatLon>, padKm: Double): DoubleArray {
+        val lat = padKm / 110.57
+        val lon = padKm / (111.32 * kotlin.math.cos(Math.toRadians(points.first().latitude)))
+        return doubleArrayOf(
+            points.minOf { it.latitude } - lat,
+            points.minOf { it.longitude } - lon,
+            points.maxOf { it.latitude } + lat,
+            points.maxOf { it.longitude } + lon,
+        )
+    }
+
+    /** 路線旁（路段一半以上的點在路線 [km] 公里內）而且車多或壅塞的路段 */
+    fun alongRoute(segments: List<TrafficSegment>, path: List<LatLon>, km: Double = 0.03): List<TrafficSegment> =
+        segments.filter { it.level != TrafficLevel.FREE }.filter { segment ->
+            val near = segment.points.count { p -> path.zipWithNext().any { (a, b) -> TdxRoadEvents.distanceToSegmentKm(p, a, b) <= km } }
+            near * 2 >= segment.points.size
+        }
+}

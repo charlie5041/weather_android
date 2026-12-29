@@ -59,6 +59,16 @@ class RideTest {
         assertEquals(java.time.Duration.between(t, rain.eta).toMinutes(), half.minutesToRain)
         assertTrue(half.text, half.text.contains("抵達"))
 
+        // 沿路前方清單：有下雨、最後一項是抵達；雨區只含還沒經過的點
+        val whole = RideTracker.whole(data, 0.5, t)
+        val items = RideAhead.items(whole, 0.5, emptyList(), t)
+        assertEquals(AheadKind.ARRIVE, items.last().kind)
+        assertTrue(items.any { it.kind == AheadKind.RAIN })
+        val zones = RideAhead.rainZones(whole, 0.5)
+        assertTrue(zones.isNotEmpty())
+        assertEquals("300 公尺", RideAhead.distanceLabel(0.304))
+        assertEquals("1.2 公里", RideAhead.distanceLabel(1.24))
+
         // 已經在終點
         val done = RideTracker.status(data, RideTracker.progress(path, LatLon(25.0995, 121.5)), t)
         assertTrue(done.arrived)
