@@ -25,7 +25,8 @@ class TrafficLiveTest {
         fun levels(source: String, range: IntRange) = range.map { TdxTraffic.level(source, it) }
         val (free, slow, jam) = Triple(TrafficLevel.FREE, TrafficLevel.SLOW, TrafficLevel.JAM)
         assertEquals(listOf(free, slow, slow, jam, jam), levels("Freeway", 1..5))
-        assertEquals(listOf(free, free, slow, slow, jam, jam), levels("City/Taipei", 1..6))
+        assertEquals(listOf(free, free, free, slow, slow, jam), levels("City/Taipei", 1..6))
+        assertEquals(listOf(free, free, slow, slow, jam, jam), levels("City/Keelung", 1..6))
         assertEquals(listOf(free, slow, jam), levels("City/Kaohsiung", 1..3))
     }
 
@@ -48,6 +49,39 @@ class TrafficLiveTest {
         val parsed = TdxTraffic.parseShapes(shapes)
         assertEquals(setOf("A"), parsed.keys)
         assertEquals(LatLon(25.04, 121.51), parsed["A"]!!.last())
+    }
+
+    private val lateNight = java.time.Instant.parse("2026-12-29T15:08:00Z")
+
+    @Test
+    fun taipeiExpresswaysAreGradedBySpeed() {
+        // 環河快速道路 54 公里／時在 TDX 是 D 級，深夜空車也會被標成車多
+        fun fast(speed: Int, level: Int) = """{"SectionID":"S$speed","CongestionLevelID":"RoadClass2_default","CongestionLevel":"$level","TravelSpeed":$speed}"""
+        val levels = TdxTraffic.parseLive("City/Taipei", "[${fast(54, 4)},${fast(38, 6)},${fast(18, 6)}]", lateNight)
+        assertEquals(listOf(TrafficLevel.FREE, TrafficLevel.SLOW, TrafficLevel.JAM), listOf("S54", "S38", "S18").map { levels[it]!!.level })
+    }
+
+    @Test
+    fun emptyRoadIsNotAJam() {
+        // 2026-12-29 23:06 的實際資料：西藏路往西發布 18 公里／時，偵測器量到車以 59～71 公里／時通過
+        val live = """[
+            {"SectionID":"L_A","LinkIDs":[{"LinkID":"A"}],"CongestionLevelID":"RoadClass6_default","CongestionLevel":"6","TravelSpeed":18},
+            {"SectionID":"L_B","LinkIDs":[{"LinkID":"B"}],"CongestionLevelID":"RoadClass6_default","CongestionLevel":"6","TravelSpeed":16},
+            {"SectionID":"L_C","LinkIDs":[{"LinkID":"C"}],"CongestionLevelID":"RoadClass6_default","CongestionLevel":"6","TravelSpeed":16},
+            {"SectionID":"L_D","LinkIDs":[{"LinkID":"A"}],"CongestionLevelID":"RoadClass6_default","CongestionLevel":"-1","TravelSpeed":0}]"""
+        fun lane(speed: Int, occupancy: Int, volume: Int) = """{"Speed":$speed,"Occupancy":$occupancy,"Vehicles":[{"VehicleType":"S","Volume":$volume}]}"""
+        fun vd(link: String, lanes: String, status: Int = 0, time: String = "2026-12-29T23:06:00+08:00") =
+            """{"VDID":"V","Status":$status,"DataCollectTime":"$time","LinkFlows":[{"LinkID":"$link","Lanes":[$lanes]}]}"""
+        val detectors = """{"VDLives":[
+            ${vd("A", "${lane(59, 1, 5)},${lane(71, 1, 3)},${lane(68, 1, 2)}")},
+            ${vd("A", lane(-99, -99, 0))},
+            ${vd("B", "${lane(47, 2, 2)},${lane(9, 0, 12)}")},
+            ${vd("C", lane(50, 1, 1), time = "2026-12-29T19:06:00+08:00")},
+            ${vd("C", lane(50, 1, 1), status = 1)}]}"""
+        val occupancy = TdxTraffic.parseOccupancy(detectors, lateNight)
+        val checked = TdxTraffic.parseLive("City/Taipei", live, lateNight).mapValues { TdxTraffic.verified(it.value, occupancy).level }
+        // A 車道是空的；B 佔用率寫 0 但 12 輛車以 9 公里／時通過，是真的塞；C 只有過時與故障的資料，照發布的級別；D 是封閉
+        assertEquals(mapOf("L_A" to TrafficLevel.FREE, "L_B" to TrafficLevel.JAM, "L_C" to TrafficLevel.JAM, "L_D" to TrafficLevel.JAM), checked)
     }
 
     @Test
