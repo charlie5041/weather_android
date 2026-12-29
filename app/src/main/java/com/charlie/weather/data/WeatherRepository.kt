@@ -177,6 +177,27 @@ class WeatherRepository private constructor(context: Context) {
     ): List<RouteData> = coroutineScope {
         fun City.latLon() = LatLon(latitude, longitude)
         val paths = RouteApi.routes(from.latLon(), to.latLon(), mode, departure, googleRoutes, via.map { it.latLon() }, alternatives)
+        weatherAlong(from, to, mode, departure, via, paths, withNowcast = true)
+    }
+
+    /**
+     * 騎乘中改用導航路線（Valhalla）重新查沿途天氣：導航走的路和查天氣時的路線不一樣時，雨區才會畫在真正要走的路上。
+     * 和查路線時一樣合併相近的點一次查詢，查過的點有快取（[WeatherApi.fetchForecastJsonsChunked]），不會多花很多額度。
+     */
+    suspend fun weatherAlong(base: RouteData, path: RoutePath): RouteData =
+        weatherAlong(base.from, base.to, base.mode, LocalDateTime.now(), base.via, listOf(path), withNowcast = false)
+            .first().copy(nowcast = base.nowcast)
+
+    private suspend fun weatherAlong(
+        from: City,
+        to: City,
+        mode: TravelMode,
+        departure: LocalDateTime?,
+        via: List<City>,
+        paths: List<RoutePath>,
+        /** 騎乘中重查時不必再下載雷達（騎乘中每 10 分鐘另外更新） */
+        withNowcast: Boolean,
+    ): List<RouteData> = coroutineScope {
         val sampled = paths.map { RoutePlanner.sample(it, stepKm = settings.routeStepKm.toDouble()) }
         val points = sampled.flatten()
         // 相近的點合併查詢；分批並行，單一批次失敗只影響那些點
@@ -201,7 +222,7 @@ class WeatherRepository private constructor(context: Context) {
         // 雷達短時預報只在 1 小時內出發時有用，其他時候不下載（約 2.7MB）
         val nowcast = async {
             val minutes = departure?.let { Duration.between(LocalDateTime.now(), it).toMinutes() } ?: 0
-            if (!settings.useCwa || minutes !in -15..60) return@async null
+            if (!withNowcast || !settings.useCwa || minutes !in -15..60) return@async null
             try {
                 cwa.nowcast(allowNetwork = true)
             } catch (e: CancellationException) {
