@@ -8,7 +8,9 @@ mkdir -p "$OUT"
 TESTS="${TESTS:-}"
 [ -n "$TESTS" ] || TESTS="cityRoute,offRoute,swipeAway,speedCamera"
 
-adb shell cmd alarm set-timezone Asia/Taipei || adb shell setprop persist.sys.timezone Asia/Taipei
+adb shell cmd alarm set-timezone Asia/Taipei || true
+adb shell setprop persist.sys.timezone Asia/Taipei || true
+echo "模擬器時間：$(adb shell date)"
 adb shell settings put secure location_mode 3
 adb shell svc power stayon true
 adb shell input keyevent 82

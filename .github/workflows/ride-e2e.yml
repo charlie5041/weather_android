@@ -4,9 +4,6 @@ name: 導航畫面模擬器測試
 # 在 Android 模擬器裝真正的 App，假 GPS 沿公開地標間的路線移動，截圖、錄影並記錄每秒的導航狀態。
 # 注意：會用到 TDX 金鑰（每分鐘 5 次，和手機共用），跑的那幾分鐘手機上的路況可能晚一點更新。
 on:
-  # 暫時：開發這個 workflow 時在分支上自動跑，合併前拿掉
-  push:
-    branches: ["claude/project-thread-ofm8vu"]
   workflow_dispatch:
     inputs:
       tests:
