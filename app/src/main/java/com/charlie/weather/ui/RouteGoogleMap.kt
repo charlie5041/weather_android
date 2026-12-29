@@ -32,7 +32,7 @@ import com.google.maps.android.compose.rememberMarkerState
  * 起點綠色、終點紅色標記，中途取樣點畫小圓點。點地圖開啟 Google 地圖導航。
  */
 @Composable
-fun GoogleRouteMap(forecast: RouteForecast, onOpenMaps: () -> Unit, modifier: Modifier = Modifier) {
+fun GoogleRouteMap(forecast: RouteForecast, modifier: Modifier = Modifier) {
     val path = remember(forecast.data.path) { forecast.data.path.points.map { LatLng(it.latitude, it.longitude) } }
     val colors = remember(forecast) { segmentColors(forecast) }
     // 相鄰同色的路段合併成一條 Polyline，減少地圖上的物件數量
@@ -64,7 +64,6 @@ fun GoogleRouteMap(forecast: RouteForecast, onOpenMaps: () -> Unit, modifier: Mo
         cameraPositionState = cameraState,
         uiSettings = MapUiSettings(zoomControlsEnabled = false, mapToolbarEnabled = false, myLocationButtonEnabled = false),
         onMapLoaded = { loaded = true },
-        onMapClick = { onOpenMaps() },
     ) {
         radarRaster?.let { raster ->
             // 雷達格點拉伸成地面圖層；每格一個像素，放大後呈方格狀

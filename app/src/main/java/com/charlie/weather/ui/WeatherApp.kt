@@ -216,27 +216,17 @@ fun WeatherApp(
     var locationAsk by remember { mutableStateOf<String?>(null) }
     fun startRide(data: RouteData) {
         if (!vm.hasLocationPermission()) {
-            locationAsk = "開始騎乘後要持續定位，才能在路上提醒前方天氣與測速照相、記錄足跡。"
+            locationAsk = "開始後要持續定位，才能在路上提醒前方天氣與測速照相、記錄足跡。"
         } else {
             RideService.start(context, data)
-            Toast.makeText(context, "已開始：前方 20 分鐘內會下雨時通知", Toast.LENGTH_SHORT).show()
+            // 直接打開 App 內的導航畫面（地圖＋轉彎指示）
+            showRide = true
             promptBackgroundOnce()
         }
     }
-    /** 開 Google 地圖導航；還沒在騎乘時一起開始，讓沿路天氣、測速與足跡在背景繼續 */
+    /** 回到 App 內的導航畫面；還沒出發時等於按「出發」 */
     fun navigate(data: RouteData) {
-        if (!riding) {
-            if (vm.hasLocationPermission()) {
-                RideService.start(context, data)
-                // 電池最佳化的提醒留在 App 裡，回來時看得到
-                promptBackgroundOnce(askActivity = false)
-            } else {
-                // 先問權限，不直接切去導航，否則對話框要回來才看得到
-                locationAsk = "導航時一路晴在背景提醒前方天氣與測速照相、記錄足跡，需要定位權限。允許後再按一次導航。"
-                return
-            }
-        }
-        openNavigation(context, data)
+        if (riding) showRide = true else startRide(data)
     }
     // 記錄還太短時結束要先確認（結束後不會存）
     var confirmShortStop by remember { mutableStateOf(false) }
@@ -438,6 +428,7 @@ fun WeatherApp(
                                 }
                                 else -> {
                                     RideService.startDrive(context)
+                                    showRide = true
                                     promptBackgroundOnce()
                                 }
                             }

@@ -262,12 +262,11 @@ private fun NextTripCard(
         }
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PillButton("看路線", OutingDivider, Palette.Ink, Modifier.weight(1f), onOpen)
-            if (forecast != null && onNavigate != null) {
-                PillButton("導航", NavigateBlue, Color.White, Modifier.weight(1f)) { onNavigate(forecast.data) }
-            }
+            // 出發後直接進 App 內的導航畫面；已經出發時改成回到導航畫面
             if (forecast != null && !rideActive) {
-                val riding = trip.route.mode == TravelMode.SCOOTER || trip.route.mode == TravelMode.BIKE
-                PillButton(if (riding) "開始騎乘" else "開始出發", Palette.Accent, Palette.OnAccent, Modifier.weight(1f)) { onStartRide(forecast.data) }
+                PillButton("開始", Palette.Accent, Palette.OnAccent, Modifier.weight(1f)) { onStartRide(forecast.data) }
+            } else if (forecast != null && onNavigate != null) {
+                PillButton("回到導航", NavigateBlue, Color.White, Modifier.weight(1f)) { onNavigate(forecast.data) }
             }
         }
     }
