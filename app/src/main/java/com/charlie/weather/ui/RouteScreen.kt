@@ -734,7 +734,6 @@ fun RouteResult(
         Panel {
             RouteMap(
                 forecast,
-                onOpenMaps = { openInGoogleMaps(context, data) },
                 googleMap = googleMap,
                 modifier = Modifier.fillMaxWidth().height(240.dp).clip(RoundedCornerShape(10.dp)),
             )
@@ -1349,27 +1348,6 @@ internal fun RainTimeline(forecast: RouteForecast, modifier: Modifier = Modifier
     }
 }
 
-private fun openInGoogleMaps(context: Context, data: RouteData) {
-    val travel = when (data.mode) {
-        TravelMode.SCOOTER -> "two-wheeler"
-        TravelMode.CAR -> "driving"
-        TravelMode.BIKE -> "bicycling"
-        TravelMode.WALK -> "walking"
-    }
-    val waypoints = data.via.takeIf { it.isNotEmpty() }
-        ?.joinToString("|", prefix = "&waypoints=") { "${it.latitude},${it.longitude}" }.orEmpty()
-    val uri = Uri.parse(
-        "https://www.google.com/maps/dir/?api=1" +
-            "&origin=${data.from.latitude},${data.from.longitude}" +
-            "&destination=${data.to.latitude},${data.to.longitude}$waypoints&travelmode=$travel",
-    )
-    try {
-        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
-    } catch (e: ActivityNotFoundException) {
-        // 沒有地圖或瀏覽器 App
-    }
-}
-
 /**
  * 路線圖的縮放：OSM 圖磚是 256px，在高密度螢幕上適度放大讓地名看得清楚又不太糊，
  * 四周留邊界放起終點標記。
@@ -1470,11 +1448,11 @@ internal object RouteMapTiles {
 
 /** 有 Google 金鑰時用 Google 地圖，否則用 OpenStreetMap 圖磚畫的地圖。 */
 @Composable
-private fun RouteMap(forecast: RouteForecast, onOpenMaps: () -> Unit, googleMap: Boolean, modifier: Modifier = Modifier) {
+private fun RouteMap(forecast: RouteForecast, googleMap: Boolean, modifier: Modifier = Modifier) {
     if (googleMap) {
-        GoogleRouteMap(forecast, onOpenMaps, modifier)
+        GoogleRouteMap(forecast, modifier)
     } else {
-        TileRouteMap(forecast, modifier.clickable(onClick = onOpenMaps))
+        TileRouteMap(forecast, modifier)
     }
 }
 
