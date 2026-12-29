@@ -40,7 +40,7 @@ class TrafficLiveTest {
             {"SectionID":"F","CongestionLevel":"1","DataCollectTime":"2026-12-29T15:55:00+08:00"}]}"""
         // E 是前一天的資料，不算即時
         val levels = TdxTraffic.parseLive("Highway", live, java.time.Instant.parse("2026-12-29T08:00:00Z"))
-        assertEquals(mapOf("A" to TrafficLevel.FREE, "B" to TrafficLevel.JAM, "F" to TrafficLevel.FREE), levels)
+        assertEquals(mapOf("A" to TrafficLevel.FREE, "B" to TrafficLevel.JAM, "F" to TrafficLevel.FREE), levels.mapValues { it.value.level })
 
         val shapes = """{"SectionShapes":[
             {"SectionID":"A","Geometry":"LINESTRING(121.50 25.03, 121.51 25.04)"},
@@ -70,6 +70,18 @@ class TrafficLiveTest {
         assertTrue(colored.single().points.all { it.longitude == 121.5 })
         assertEquals(25.002, colored.single().points.first().latitude, 0.0003)
         assertEquals(25.006, colored.single().points.last().latitude, 0.0003)
+    }
+
+    @Test
+    fun delayComesFromTheCurrentSpeed() {
+        // 原本預估時速 40，現在 10：1.1 公里從 1.7 分鐘變成 6.6 分鐘
+        val jam = TrafficSegment(listOf(LatLon(25.0, 121.5001), LatLon(25.01, 121.5001)), TrafficLevel.JAM, 10.0)
+        val colored = TrafficArea.onRoute(listOf(jam), north) { 40.0 }
+        assertEquals(5.0, colored.single().delayMinutes, 0.1)
+        assertEquals(2.5, TrafficArea.delayAhead(colored, colored.single().toM / 2), 0.1)
+        assertEquals(0.0, TrafficArea.delayAhead(colored, colored.single().toM), 0.01)
+        // 沒有原本的預估就不算
+        assertEquals(0.0, TrafficArea.onRoute(listOf(jam), north).single().delayMinutes, 0.0)
     }
 
     @Test

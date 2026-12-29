@@ -32,6 +32,9 @@ import com.charlie.weather.data.Garage
 import com.charlie.weather.data.Maintenance
 import com.charlie.weather.data.CameraAhead
 import com.charlie.weather.data.CameraAlerts
+import com.charlie.weather.data.Geo
+import com.charlie.weather.data.RideMarker
+import com.charlie.weather.data.RouteTraffic
 import com.charlie.weather.data.CameraReportRepository
 import com.charlie.weather.data.ClimbCounter
 import com.charlie.weather.data.Commute
@@ -143,6 +146,11 @@ class RideService : Service() {
     /** 最近一次測速照相提醒的標題、內文與時間（App 內騎乘中畫面顯示） */
     private var cameraAlert: Pair<String, String>? = null
     private var cameraAlertAt = 0L
+    /** 正在接近的測速照相，和提醒後最近到幾公尺 */
+    private var nearCamera: SpeedCamera? = null
+    private var nearCameraM = 0.0
+    /** 路線上還沒經過的測速照相（地圖標示用） */
+    private var camerasAhead: List<SpeedCamera> = emptyList()
 
     /** 足跡紀錄：還沒寫入檔案的點、上一個記下的點與目前里程 */
     private var recording = false
@@ -194,6 +202,8 @@ class RideService : Service() {
     /** 地圖上的即時路況 */
     private var traffic: List<TrafficSegment> = emptyList()
     private var trafficNote: String? = null
+    /** 導航路線上車多與壅塞的段，用來算慢幾分鐘 */
+    private var routeTraffic: List<RouteTraffic> = emptyList()
     private val trafficWake = Channel<Unit>(Channel.CONFLATED)
     private val journeys by lazy { JourneyStore(this) }
 
@@ -255,6 +265,8 @@ class RideService : Service() {
         _active.value = route != null
         _driving.value = drive
         cameraAlert = null
+        nearCamera = null
+        camerasAhead = emptyList()
         // 暫停中改開始騎乘或行車提醒：接著記錄
         if (paused) endPause()
         _live.value = LiveRide(
@@ -293,6 +305,7 @@ class RideService : Service() {
         leftDestination = false
         route?.let { data -> planNav(LatLon(data.from.latitude, data.from.longitude), null, "規劃路線中…") }
         traffic = emptyList()
+        routeTraffic = emptyList()
         trafficNote = null
         loops = scope.launch {
             launch { trafficLoop() }
@@ -384,12 +397,22 @@ class RideService : Service() {
                 } catch (e: Exception) {
                     TrafficResult(emptyList(), "查詢失敗：${e.javaClass.simpleName}")
                 }
-                traffic = withContext(Dispatchers.Default) {
-                    if (path != null && path.size >= 2) TrafficArea.onRoute(found.segments, path) else found.segments
+                val nav = navRoute
+                // 走路、騎腳踏車不受車流影響，不算慢幾分鐘
+                val motor = route?.mode == TravelMode.CAR || route?.mode == TravelMode.SCOOTER
+                val onRoute = if (path == null || path.size < 2) null else withContext(Dispatchers.Default) {
+                    TrafficArea.onRoute(found.segments, path) { along -> if (motor) nav?.plannedKmh(along) else null }
                 }
+                // 查詢期間改道了：這份是舊路線的，丟掉重算
+                if (onRoute != null && navRoute?.points !== path) continue
+                routeTraffic = onRoute.orEmpty()
+                traffic = onRoute?.map { TrafficSegment(it.points, it.level) } ?: found.segments
                 // 有路線時只畫車多、壅塞：查到路況但路線上都順暢就不必說原因
                 trafficNote = found.note
+                navInstruction = navInstruction?.let { old -> lastLocation?.let(::instructionAt) ?: old }
                 _live.update { it?.copy(traffic = traffic, trafficNote = trafficNote) }
+                // 「沿路前方」的壅塞和抵達時間馬上更新
+                if (route != null) update()
                 if (found.keyRejected) return
                 retryInMs = found.retryInMs
             }
@@ -482,6 +505,7 @@ class RideService : Service() {
                 }
                 record(location)
                 trackMovement(location)
+                trackCamera(location)
                 checkCameras(location)
                 // 有測速照相時定位很頻繁，天氣不必每次都重算
                 if (System.currentTimeMillis() - lastStatusAt >= STATUS_MS) update()
@@ -688,6 +712,26 @@ class RideService : Service() {
         )
     }
 
+    /** 提醒之後距離跟著倒數；經過了就收起來 */
+    private fun trackCamera(location: Location) {
+        val camera = nearCamera ?: return
+        val position = LatLon(location.latitude, location.longitude)
+        val meters = CameraAlerts.metersLeft(camera, position, nearCameraM)
+        if (meters == null) {
+            nearCamera = null
+            cameraAlert = null
+            _live.update { it?.copy(camera = null, cameraDetail = null, cameraLimit = null) }
+            return
+        }
+        nearCameraM = minOf(nearCameraM, Geo.distanceM(position, camera.position))
+        val ahead = CameraAhead(camera, meters)
+        val title = CameraAlerts.title(ahead)
+        val text = CameraAlerts.detail(ahead, speedKmh())
+        cameraAlert = title to text
+        cameraAlertAt = System.currentTimeMillis()
+        _live.update { it?.copy(camera = title, cameraDetail = text, cameraLimit = camera.limit) }
+    }
+
     /** 前方有測速照相時提醒；騎乘中偏離路線時不提醒（可能在別條路上） */
     private fun checkCameras(location: Location) {
         val position = LatLon(location.latitude, location.longitude)
@@ -724,7 +768,9 @@ class RideService : Service() {
         speak(CameraAlerts.speech(ahead, speed))
         cameraAlert = title to text
         cameraAlertAt = now
-        _live.update { it?.copy(camera = title, cameraDetail = text) }
+        nearCamera = ahead.camera
+        nearCameraM = Geo.distanceM(position, ahead.camera.position)
+        _live.update { it?.copy(camera = title, cameraDetail = text, cameraLimit = ahead.camera.limit) }
         if (route == null) {
             lastCamera = "%02d:%02d %s".format(Locale.US, LocalDateTime.now().hour, LocalDateTime.now().minute, title.removePrefix("📷 "))
             update()
@@ -789,7 +835,10 @@ class RideService : Service() {
                 whole, progress.fraction, routeCameras, now,
                 nav = nav?.let { NavAlong(it, along ?: 0.0) },
                 rainingHere = nowWeather?.wet == true,
+                traffic = routeTraffic.takeIf { data.mode == TravelMode.CAR || data.mode == TravelMode.SCOOTER }.orEmpty(),
             )
+            val hereKm = data.path.distanceKm * progress.fraction
+            camerasAhead = routeCameras.filter { it.distanceKm >= hereKm - 0.02 }.sortedBy { it.distanceKm }.take(MAX_CAMERA_MARKERS).map { it.camera }
             rainSpots = RideAhead.rainSpots(whole, progress.fraction)
             rainLines = RideAhead.rainLines(whole, progress.fraction, nav)
         }
@@ -847,6 +896,18 @@ class RideService : Service() {
         return currentRadar()?.let { RadarNearby.of(it, LatLon(here.latitude, here.longitude)) }
     }
 
+    /** 地圖標示：有路線時是前方的測速、壅塞與雨；直接出發時是附近的測速照相 */
+    private fun markers(): List<RideMarker> {
+        if (route != null) {
+            val along = navRoute?.let { r -> navInstruction?.let { r.lengthM - it.remainingM } } ?: 0.0
+            return RideAhead.markers(aheadItems, camerasAhead, routeTraffic, along)
+        }
+        val here = lastLocation?.takeIf { drive }?.let { LatLon(it.latitude, it.longitude) } ?: return emptyList()
+        val near = (fixedCameras + mobileCameras).map { it to Geo.distanceM(here, it.position) }
+            .filter { it.second <= NEAR_CAMERA_M }.sortedBy { it.second }.take(MAX_CAMERA_MARKERS).map { it.first }
+        return RideAhead.markers(emptyList(), near, emptyList(), 0.0)
+    }
+
     /** 更新 App 內的進行中橫條與騎乘中畫面 */
     private fun publish(title: String, text: String) {
         val now = System.currentTimeMillis()
@@ -858,6 +919,7 @@ class RideService : Service() {
             speedKmh = if (paused) null else speedKmh(),
             camera = camera?.first,
             cameraDetail = camera?.second,
+            cameraLimit = nearCamera?.limit.takeIf { camera != null },
             recordedKm = recordedKm.takeIf { recording },
             recordOnly = recordOnly,
             paused = paused,
@@ -879,6 +941,7 @@ class RideService : Service() {
             rainSpots = rainSpots.takeIf { route != null }.orEmpty(),
             rainLines = rainLines.takeIf { route != null }.orEmpty(),
             traffic = traffic,
+            markers = markers(),
             trafficNote = trafficNote,
             radar = currentRadar(),
             nearbyRain = nearbyRain(),
@@ -901,6 +964,7 @@ class RideService : Service() {
                 navNote = null
                 // 路況是畫在舊路線上的，先清掉再照新路線重算
                 traffic = emptyList()
+                routeTraffic = emptyList()
                 trafficWake.trySend(Unit)
                 offRouteFixes = 0
                 weatherAlongNav(planned)
@@ -944,10 +1008,17 @@ class RideService : Service() {
         }
     }
 
+    /** 目前位置的轉彎指示；剩餘時間加上前方路況多花的時間 */
+    private fun instructionAt(location: Location): NavInstruction? {
+        val nav = navRoute ?: return null
+        val plain = NavGuide.instruction(nav, LatLon(location.latitude, location.longitude)) ?: return null
+        return plain.copy(remainingMinutes = plain.remainingMinutes + TrafficArea.delayAhead(routeTraffic, nav.lengthM - plain.remainingM))
+    }
+
     /** 依目前位置更新轉彎指示；連續幾次偏離路線就從目前位置重新規劃 */
     private fun navigate(location: Location) {
-        val nav = navRoute ?: return
-        val instruction = NavGuide.instruction(nav, LatLon(location.latitude, location.longitude))
+        if (navRoute == null) return
+        val instruction = instructionAt(location)
         navInstruction = instruction
         val accurate = !location.hasAccuracy() || location.accuracy <= REROUTE_ACCURACY_M
         if (instruction != null && accurate && instruction.offRouteM > NavGuide.OFF_ROUTE_M) offRouteFixes++ else if (accurate) offRouteFixes = 0
@@ -1249,6 +1320,9 @@ class RideService : Service() {
         private const val CAMERA_LOCATION_M = 10f
         private const val CAMERA_OFF_ROUTE_KM = 0.1
         private const val CAMERA_NOTIFICATION_MS = 90_000L
+        /** 地圖上最多標幾個測速點；直接出發時標多近的（公尺） */
+        private const val MAX_CAMERA_MARKERS = 20
+        private const val NEAR_CAMERA_M = 3_000.0
 
         /** 同一處測速照相隔這麼久才會再提醒（繞回來再經過） */
         private const val REALERT_MS = 10 * 60_000L

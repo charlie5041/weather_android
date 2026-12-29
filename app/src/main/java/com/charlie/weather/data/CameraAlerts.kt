@@ -68,6 +68,18 @@ object CameraAlerts {
         return listOfNotNull(reportedKmh, measured).minOrNull()?.roundToInt()
     }
 
+    /**
+     * 提醒之後隨位置更新距離（公尺，取到 10）；已經經過就回傳 null。
+     * [closestM] 是提醒後最近到幾公尺：離開最近點 [LEAVING_M] 以上也算經過（從旁邊的路過去）。
+     */
+    fun metersLeft(camera: SpeedCamera, position: LatLon, closestM: Double): Int? {
+        val d = Geo.distanceM(position, camera.position)
+        if (d < PASSED_KM * 1000 || d > closestM + LEAVING_M) return null
+        return (d / 10).roundToInt() * 10
+    }
+
+    private const val LEAVING_M = 60.0
+
     private fun rounded(km: Double) = ((km * 1000).coerceAtLeast(0.0) / 50).roundToInt() * 50
 
     private fun kind(camera: SpeedCamera) = if (camera.mobile) "移動式測速" else "測速照相"

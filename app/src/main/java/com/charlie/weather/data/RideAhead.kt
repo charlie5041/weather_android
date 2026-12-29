@@ -5,7 +5,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /** 「沿路前方」清單的一項 */
-enum class AheadKind { CAMERA, RAIN, WET_ROAD, ARRIVE }
+enum class AheadKind { CAMERA, JAM, RAIN, WET_ROAD, ARRIVE }
 
 /** 導航路線，和目前位置在路線上離起點幾公尺 */
 data class NavAlong(val route: NavRoute, val alongM: Double)
@@ -16,15 +16,20 @@ data class AheadItem(
     val km: Double,
     val title: String,
     val detail: String? = null,
+    /** 地圖上標示的位置；不用標的為 null */
+    val position: LatLon? = null,
 )
 
+/** 地圖上的標示：測速點（圓點加字）、下雨與壅塞的位置（只有字） */
+data class RideMarker(val kind: AheadKind, val position: LatLon, val text: String)
+
 /**
- * 有路線時「沿路前方」的清單（測速照相、開始下雨、路面濕滑、抵達，依距離排序），
+ * 有路線時「沿路前方」的清單（測速照相、壅塞、開始下雨、路面濕滑、抵達，依距離排序），
  * 以及地圖上要畫雨的路段。都只看還沒經過的部分。
  */
 object RideAhead {
     /** 清單最多幾項（抵達一定在最後） */
-    const val MAX_ITEMS = 4
+    const val MAX_ITEMS = 5
 
     /** 預報取樣點離導航路線超過這麼遠（公尺）就不換算到導航路線上，照原本的距離 */
     private const val OFF_NAV_M = 3_000.0
@@ -41,6 +46,8 @@ object RideAhead {
         now: LocalDateTime,
         nav: NavAlong? = null,
         rainingHere: Boolean = false,
+        /** 導航路線上車多與壅塞的段（有 [nav] 才用） */
+        traffic: List<RouteTraffic> = emptyList(),
     ): List<AheadItem> {
         val data = forecast.data
         val here = data.path.distanceKm * fraction
@@ -69,6 +76,20 @@ object RideAhead {
                 c.camera.limit?.let { "速限 $it" },
             )
         }
+        if (nav != null) {
+            // 第一段還沒走完的壅塞；快走完的不說
+            traffic.firstOrNull { it.level == TrafficLevel.JAM && it.toM > nav.alongM + 50 }?.let { jam ->
+                val inside = jam.fromM <= nav.alongM
+                val delay = TrafficArea.delayAhead(listOf(jam), nav.alongM).roundToInt()
+                val length = (jam.toM - maxOf(jam.fromM, nav.alongM)) / 1000
+                list += AheadItem(
+                    AheadKind.JAM,
+                    ((jam.fromM - nav.alongM) / 1000).coerceAtLeast(0.0),
+                    if (inside) "壅塞中" else "壅塞",
+                    if (delay >= 1) "約慢 $delay 分鐘" else "長 %.1f 公里".format(Locale.US, length),
+                )
+            }
+        }
         if (rainingHere) {
             // 已經在下雨：說前方雨會變大的地方，沒有的話說雨停的地方
             val heavy = ahead.firstOrNull { it.value.wet && it.value.rainLevel == RainLevel.HEAVY }?.value
@@ -81,6 +102,7 @@ object RideAhead {
                     km,
                     if (stop === heavy) "雨變大" else "雨停",
                     listOfNotNull(stop.place, clock(etaOf(stop, km))).joinToString(" · "),
+                    position = stop.point.position,
                 )
             }
         } else {
@@ -96,6 +118,7 @@ object RideAhead {
                         else -> "開始下雨"
                     },
                     listOfNotNull(stop.place, clock(etaOf(stop, km))).joinToString(" · "),
+                    position = stop.point.position,
                 )
             }
         }
@@ -133,6 +156,20 @@ object RideAhead {
         return items.filter { it.kind == AheadKind.ARRIVE || it.km < km }.map {
             if (it.kind != AheadKind.ARRIVE) it else it.copy(km = km, detail = "約 %02d:%02d".format(Locale.US, arrival.hour, arrival.minute))
         }
+    }
+
+    /** 地圖標示：前方的測速點、每段壅塞的中間、清單裡下雨（變大、停）的位置 */
+    fun markers(items: List<AheadItem>, cameras: List<SpeedCamera>, traffic: List<RouteTraffic>, alongM: Double): List<RideMarker> {
+        val cameraMarkers = cameras.map { c ->
+            RideMarker(AheadKind.CAMERA, c.position, listOfNotNull(if (c.mobile) "移動測速" else "測速", c.limit?.toString()).joinToString(" "))
+        }
+        val jams = traffic.filter { it.level == TrafficLevel.JAM && it.toM > alongM }
+            .map { RideMarker(AheadKind.JAM, it.points[it.points.size / 2], "壅塞") }
+        val rain = items.filter { it.kind == AheadKind.RAIN && it.position != null && it.km >= 0.1 }.map {
+            val text = if (it.title.startsWith("開始")) "%.1f 公里起有雨".format(Locale.US, it.km) else it.title
+            RideMarker(AheadKind.RAIN, it.position!!, text)
+        }
+        return cameraMarkers + jams + rain
     }
 
     /** 地圖上畫雨雲的點：還沒經過、預報會下雨的取樣點 */

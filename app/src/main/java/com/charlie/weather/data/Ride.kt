@@ -39,6 +39,8 @@ data class LiveRide(
     /** 最近一次測速照相提醒（提醒後一段時間內）的標題與內文 */
     val camera: String? = null,
     val cameraDetail: String? = null,
+    /** 正在接近的測速照相的速限 */
+    val cameraLimit: Int? = null,
     /** 記錄足跡時目前的里程 */
     val recordedKm: Double? = null,
     /** 從「足跡」分頁開始的單純記錄（不提醒測速照相） */
@@ -75,6 +77,8 @@ data class LiveRide(
     val rainLines: List<List<LatLon>> = emptyList(),
     /** 地圖上的即時路況（有路線時只放靠近路線、車多或壅塞的路段） */
     val traffic: List<TrafficSegment> = emptyList(),
+    /** 地圖上的標示：測速點、壅塞、下雨 */
+    val markers: List<RideMarker> = emptyList(),
     /** 沒有路況時的原因（沒金鑰、查詢失敗、額度用完、這附近沒資料）；有路況時為 null */
     val trafficNote: String? = null,
     /** 現在仍有效的雷達雨量（未來 1 小時），畫在地圖上 */
