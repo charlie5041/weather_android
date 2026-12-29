@@ -149,7 +149,7 @@ object Valhalla {
                 if (l > 0 && kind == TurnKind.DEPART) continue
                 maneuvers += Maneuver(
                     kind = kind,
-                    street = item.optJSONArray("street_names")?.optString(0).orEmpty(),
+                    street = street(item.optJSONArray("street_names")),
                     toward = toward(item),
                     beginIndex = offset + item.optInt("begin_shape_index"),
                     exitCount = item.optInt("roundabout_exit_count"),
@@ -161,6 +161,16 @@ object Valhalla {
         val summary = trip.optJSONObject("summary")
         return NavRoute(points, maneuvers, summary?.optDouble("length", 0.0) ?: 0.0, (summary?.optDouble("time", 0.0) ?: 0.0) / 60, mode)
     }
+
+    /** 路名：同一條路可能同時列出公路編號（只有「5」）和名字，優先用名字；只有編號時寫成「5 號公路」 */
+    fun street(names: JSONArray?): String {
+        val all = (0 until (names?.length() ?: 0)).map { names!!.optString(it).trim() }.filter { it.isNotEmpty() }
+        val name = all.firstOrNull { !it.matches(ROAD_NUMBER) }
+        return name ?: all.firstOrNull()?.let { "$it 號公路" }.orEmpty()
+    }
+
+    /** 公路編號，例：5、1甲、106乙 */
+    private val ROAD_NUMBER = Regex("""\d+[甲乙丙丁戊己庚辛線]*""")
 
     private fun toward(item: JSONObject): String? {
         val sign = item.optJSONObject("sign") ?: return null
