@@ -32,6 +32,14 @@ class WeatherRepository private constructor(context: Context) {
         TdxRoadEvents(it, BuildConfig.TDX_CLIENT_SECRET)
     }
 
+    private val traffic = BuildConfig.TDX_CLIENT_ID.takeIf { it.isNotBlank() && BuildConfig.TDX_CLIENT_SECRET.isNotBlank() }?.let {
+        TdxTraffic(it, BuildConfig.TDX_CLIENT_SECRET, context.cacheDir)
+    }
+
+    /** 外框內的即時路況（TDX）；沒有金鑰或查不到時是空的 */
+    suspend fun traffic(south: Double, west: Double, north: Double, east: Double): List<TrafficSegment> =
+        traffic?.segments(south, west, north, east).orEmpty()
+
     private val speedCameras = SpeedCameraRepository(context.filesDir)
     val cameraReports = CameraReportRepository(context)
 

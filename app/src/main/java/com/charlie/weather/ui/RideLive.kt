@@ -238,6 +238,7 @@ fun RideScreen(
                 modifier = Modifier.fillMaxSize(),
                 rainSpots = live.rainZones.flatten().take(MAX_RAIN_SPOTS),
                 onRainScreen = { rainScreen = it },
+                traffic = live.traffic,
             )
         }
         if (live.position != null && !overview) {

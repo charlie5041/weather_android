@@ -71,6 +71,8 @@ data class LiveRide(
     val ahead: List<AheadItem> = emptyList(),
     /** 地圖上要畫雨的路段（還沒經過、預報會下雨的取樣點） */
     val rainZones: List<List<LatLon>> = emptyList(),
+    /** 地圖上的即時路況（有路線時只放靠近路線、車多或壅塞的路段） */
+    val traffic: List<TrafficSegment> = emptyList(),
 ) {
     /** 現在的 GPS 訊號：畫面每秒重算，斷訊時不用等服務下次更新 */
     fun gps(now: Long): GpsSignal? =
