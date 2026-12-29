@@ -708,7 +708,9 @@ class RideService : Service() {
             // 雨過了或預報改變，之後再遇到雨可以再提醒
             alertedPlace = null
         }
-        if (status.arrived) stopRide()
+        // 有轉彎指示時以導航路線的剩餘距離為準
+        val navLeft = navInstruction?.remainingM
+        if (status.arrived && (navLeft == null || navLeft <= NAV_ARRIVE_M)) stopRide()
     }
 
     /** 記錄的時間（扣掉暫停） */
@@ -1073,6 +1075,7 @@ class RideService : Service() {
 
         /** 改道：連續這麼多筆 GPS 偏離路線、精度在這以內、兩次之間至少隔這麼久 */
         private const val LAST_KNOWN_MS = 10 * 60_000L
+        private const val NAV_ARRIVE_M = 50.0
         private const val REROUTE_FIXES = 3
         private const val REROUTE_ACCURACY_M = 30f
         private const val REROUTE_MS = 20_000L
