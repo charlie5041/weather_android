@@ -308,6 +308,7 @@ fun RideScreen(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            live.trafficNote?.let { TrafficNote(it, colors) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 live.gps(now)?.let { GpsChip(it, colors) }
                 Spacer(Modifier.weight(1f))
@@ -762,6 +763,23 @@ private fun PanelButton(text: String, background: Color, color: Color, onClick: 
 }
 
 /** GPS 訊號：三格訊號＋文字；綠（良好）、黃（普通）、橘（弱）、灰（搜尋中） */
+/** 沒有路況時的原因（小字），截圖就看得出是沒資料、查詢失敗還是額度用完 */
+@Composable
+private fun TrafficNote(text: String, colors: RideColors) {
+    Text(
+        "路況：$text",
+        color = colors.ink2,
+        fontSize = 12.sp,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .shadow(3.dp, RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.glass)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    )
+}
+
 @Composable
 private fun GpsChip(signal: GpsSignal, colors: RideColors) {
     val color = when (signal) {

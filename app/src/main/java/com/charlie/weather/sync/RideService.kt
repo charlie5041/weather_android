@@ -44,6 +44,7 @@ import com.charlie.weather.data.NowWeather
 import com.charlie.weather.data.NavAlong
 import com.charlie.weather.data.RideAhead
 import com.charlie.weather.data.TrafficArea
+import com.charlie.weather.data.TrafficResult
 import com.charlie.weather.data.TrafficSegment
 import com.charlie.weather.data.RainNowcast
 import com.charlie.weather.data.ReportResult
@@ -188,6 +189,7 @@ class RideService : Service() {
     private var rainLines: List<List<LatLon>> = emptyList()
     /** 地圖上的即時路況 */
     private var traffic: List<TrafficSegment> = emptyList()
+    private var trafficNote: String? = null
     private val journeys by lazy { JourneyStore(this) }
 
     private var tts: TextToSpeech? = null
@@ -286,6 +288,7 @@ class RideService : Service() {
         leftDestination = false
         route?.let { data -> planNav(LatLon(data.from.latitude, data.from.longitude), null, "規劃路線中…") }
         traffic = emptyList()
+        trafficNote = null
         loops = scope.launch {
             launch { trafficLoop() }
             launch { refreshLoop() }
@@ -363,9 +366,19 @@ class RideService : Service() {
             // 還沒定位，或有目的地但導航路線還沒規劃好：過幾秒再試，不要等滿 2 分鐘
             val waiting = box == null || (route != null && path == null && navJob?.isActive == true)
             if (box != null && !paused) {
-                val found = runCatching { repository.traffic(box[0], box[1], box[2], box[3]) }.getOrDefault(emptyList())
-                traffic = withContext(Dispatchers.Default) { if (path != null && path.size >= 2) TrafficArea.alongRoute(found, path) else found }
-                _live.update { it?.copy(traffic = traffic) }
+                val found = try {
+                    repository.traffic(box[0], box[1], box[2], box[3])
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    TrafficResult(emptyList(), "路況查詢失敗：${e.javaClass.simpleName}")
+                }
+                traffic = withContext(Dispatchers.Default) {
+                    if (path != null && path.size >= 2) TrafficArea.alongRoute(found.segments, path) else found.segments
+                }
+                // 有路線時只畫車多、壅塞：查到路況但路線上都順暢就不必說原因
+                trafficNote = found.note
+                _live.update { it?.copy(traffic = traffic, trafficNote = trafficNote) }
             }
             delay(if (waiting) SOON_MS else TRAFFIC_MS)
         }
@@ -839,6 +852,7 @@ class RideService : Service() {
             rainSpots = rainSpots.takeIf { route != null }.orEmpty(),
             rainLines = rainLines.takeIf { route != null }.orEmpty(),
             traffic = traffic,
+            trafficNote = trafficNote,
         )
     }
 
