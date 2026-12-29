@@ -311,8 +311,43 @@ class ScreenshotTest {
             onReportCamera = {},
             onStop = {},
             onClose = {},
-            onNavigate = {},
             clock = { t0 },
+            showMap = false,
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h880dp-xhdpi")
+    fun rideNavScreen() = capture("20b_ride_nav") {
+        val t0 = 1_760_000_000_000L
+        RideScreen(
+            live = com.charlie.weather.data.LiveRide(
+                routeName = "中和區 → 內湖區",
+                title = "約 12 分鐘後可能下雨",
+                detail = "大安區一帶 · 降雨機率 70%",
+                speedKmh = 47,
+                gpsAt = t0 - 2_000L,
+                gpsAccuracyM = 6f,
+                showGps = true,
+                camera = "📷 前方 420 公尺測速照相・速限 50",
+                position = com.charlie.weather.data.LatLon(25.0, 121.5),
+                nav = com.charlie.weather.data.NavInstruction(
+                    kind = com.charlie.weather.data.TurnKind.RIGHT,
+                    distanceM = 352.0,
+                    primary = "右轉 中正路",
+                    toward = "往 板橋",
+                    then = "1.1 公里後左轉 民生路",
+                    thenKind = com.charlie.weather.data.TurnKind.LEFT,
+                    remainingM = 9_600.0,
+                    remainingMinutes = 21.0,
+                    offRouteM = 3.0,
+                ),
+            ),
+            onReportCamera = {},
+            onStop = {},
+            onClose = {},
+            clock = { t0 },
+            showMap = false,
         )
     }
 
@@ -350,6 +385,7 @@ class ScreenshotTest {
             onPause = {},
             onResume = {},
             clock = { t0 + 58 * 60_000L + 12_000L },
+            showMap = false,
         )
     }
 

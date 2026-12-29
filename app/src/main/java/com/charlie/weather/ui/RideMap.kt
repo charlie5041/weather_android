@@ -1,0 +1,183 @@
+package com.charlie.weather.ui
+
+import android.view.Gravity
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.charlie.weather.data.LatLon
+import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.Property
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.android.style.sources.GeoJsonSource
+import java.util.Locale
+
+/**
+ * 騎乘畫面的地圖：OpenFreeMap 的 OpenStreetMap 向量圖磚（免金鑰、不限量，要標示來源），
+ * 白天淺色、日落後深色。路名改用中文（原本的樣式是「拼音 中文」）。
+ * 地圖跟著目前位置與行進方向轉（行進方向朝上），目前位置放在畫面約 2/3 高的地方，前方看得比較多。
+ */
+@Composable
+fun RideMap(
+    position: LatLon?,
+    bearing: Float?,
+    route: List<LatLon>?,
+    dark: Boolean,
+    /** 路線總覽：整條路線放進畫面，不跟著目前位置 */
+    overview: Boolean,
+    /** 目前位置在畫面高度的比例（0 頂端、1 底部），和畫在上面的位置標記一致 */
+    puckFraction: Float,
+    /** 路線總覽時上下要留給轉彎卡與底部欄的空間 */
+    topInsetPx: Int,
+    bottomInsetPx: Int,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    var map by remember { mutableStateOf<MapLibreMap?>(null) }
+    var style by remember { mutableStateOf<Style?>(null) }
+    val mapView = remember {
+        MapLibre.getInstance(context)
+        MapView(context).apply {
+            onCreate(null)
+            getMapAsync { m ->
+                m.uiSettings.apply {
+                    // 騎車時不讓手套誤觸把地圖拖走；要看全程用「路線總覽」
+                    setAllGesturesEnabled(false)
+                    setCompassEnabled(false)
+                    setLogoGravity(Gravity.BOTTOM or Gravity.START)
+                    setAttributionGravity(Gravity.BOTTOM or Gravity.START)
+                }
+                map = m
+            }
+        }
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, mapView) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> mapView.onStart()
+                Lifecycle.Event.ON_RESUME -> mapView.onResume()
+                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                Lifecycle.Event.ON_STOP -> mapView.onStop()
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            mapView.onPause()
+            mapView.onStop()
+            mapView.onDestroy()
+        }
+    }
+
+    // 換日夜樣式：重新載入後要再加一次路線圖層
+    LaunchedEffect(map, dark) {
+        val m = map ?: return@LaunchedEffect
+        style = null
+        m.setStyle(Style.Builder().fromUri(if (dark) STYLE_DARK else STYLE_LIGHT)) { loaded ->
+            chineseLabels(loaded)
+            addRouteLayers(loaded, dark)
+            style = loaded
+        }
+        val margin = (12 * density.density).toInt()
+        m.uiSettings.setLogoMargins(margin, 0, 0, bottomInsetPx + margin)
+        m.uiSettings.setAttributionMargins(margin + (92 * density.density).toInt(), 0, 0, bottomInsetPx + margin)
+    }
+
+    LaunchedEffect(style, route) {
+        val s = style ?: return@LaunchedEffect
+        (s.getSource(ROUTE_SOURCE) as? GeoJsonSource)?.setGeoJson(lineJson(route.orEmpty()))
+    }
+
+    LaunchedEffect(map, style, position, bearing, overview, route) {
+        val m = map ?: return@LaunchedEffect
+        if (style == null) return@LaunchedEffect
+        val path = route.orEmpty()
+        if (overview && path.size >= 2) {
+            val bounds = LatLngBounds.Builder().includes(path.map { LatLng(it.latitude, it.longitude) }).build()
+            val side = (32 * density.density).toInt()
+            m.easeCamera(CameraUpdateFactory.newLatLngBounds(bounds, 0.0, 0.0, side, topInsetPx, side, bottomInsetPx), 800)
+            return@LaunchedEffect
+        }
+        val target = position ?: path.firstOrNull() ?: TAIWAN
+        val height = mapView.height.takeIf { it > 0 } ?: return@LaunchedEffect
+        // 讓目前位置落在 puckFraction 的高度：上方留出 (2f - 1) × 高度 的邊距
+        val top = ((2 * puckFraction - 1) * height).coerceAtLeast(0f).toDouble()
+        val camera = CameraPosition.Builder()
+            .target(LatLng(target.latitude, target.longitude))
+            .zoom(if (position == null && path.isEmpty()) 7.0 else FOLLOW_ZOOM)
+            .bearing((bearing ?: 0f).toDouble())
+            .padding(0.0, top, 0.0, 0.0)
+            .build()
+        m.easeCamera(CameraUpdateFactory.newCameraPosition(camera), 900)
+    }
+
+    AndroidView(factory = { mapView }, modifier = modifier)
+}
+
+private const val STYLE_LIGHT = "https://tiles.openfreemap.org/styles/positron"
+private const val STYLE_DARK = "https://tiles.openfreemap.org/styles/dark"
+private const val ROUTE_SOURCE = "ride-route"
+private const val FOLLOW_ZOOM = 16.0
+private val TAIWAN = LatLon(23.7, 121.0)
+
+/** 原本的路名是「Zhongzheng Rd 中正路」：改成只顯示中文（沒有中文名的照原名） */
+private fun chineseLabels(style: Style) {
+    style.layers.filterIsInstance<SymbolLayer>().forEach { layer ->
+        if (layer.textField.isNull || layer.id.contains("shield")) return@forEach
+        layer.setProperties(PropertyFactory.textField(Expression.coalesce(Expression.get("name:nonlatin"), Expression.get("name"))))
+    }
+}
+
+private fun addRouteLayers(style: Style, dark: Boolean) {
+    style.addSource(GeoJsonSource(ROUTE_SOURCE, lineJson(emptyList())))
+    val casing = LineLayer("ride-route-casing", ROUTE_SOURCE).withProperties(
+        PropertyFactory.lineColor(if (dark) "#0F172A" else "#FFFFFF"),
+        PropertyFactory.lineWidth(13f),
+        PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+        PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+    )
+    val line = LineLayer("ride-route-line", ROUTE_SOURCE).withProperties(
+        PropertyFactory.lineColor(if (dark) "#38BDF8" else "#0369A1"),
+        PropertyFactory.lineWidth(8f),
+        PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+        PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+    )
+    // 路線畫在路名下面，路名才不會被蓋住
+    val firstLabel = style.layers.firstOrNull { it is SymbolLayer }?.id
+    if (firstLabel != null) {
+        style.addLayerBelow(casing, firstLabel)
+        style.addLayerBelow(line, firstLabel)
+    } else {
+        style.addLayer(casing)
+        style.addLayer(line)
+    }
+}
+
+private fun lineJson(points: List<LatLon>): String {
+    if (points.size < 2) return """{"type":"FeatureCollection","features":[]}"""
+    val coords = points.joinToString(",") { String.format(Locale.US, "[%.6f,%.6f]", it.longitude, it.latitude) }
+    return """{"type":"Feature","properties":{},"geometry":{"type":"LineString","coordinates":[$coords]}}"""
+}

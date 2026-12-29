@@ -41,6 +41,10 @@ import com.charlie.weather.data.LocationProvider
 import com.charlie.weather.data.RainNowcast
 import com.charlie.weather.data.ReportResult
 import com.charlie.weather.data.LiveRide
+import com.charlie.weather.data.NavGuide
+import com.charlie.weather.data.NavInstruction
+import com.charlie.weather.data.NavRoute
+import com.charlie.weather.data.Valhalla
 import com.charlie.weather.data.RideTracker
 import com.charlie.weather.data.RouteCamera
 import com.charlie.weather.data.RouteData
@@ -146,6 +150,15 @@ class RideService : Service() {
     private var discardNotice = false
     private var lastGpsAccuracy: Float? = null
 
+    /** 轉彎指示：Valhalla 規劃的導航路線、目前的指示、行進方向與偏離路線的次數 */
+    private var navRoute: NavRoute? = null
+    private var navInstruction: NavInstruction? = null
+    private var navNote: String? = null
+    private var navJob: Job? = null
+    private var lastBearing: Float? = null
+    private var offRouteFixes = 0
+    private var lastRerouteAt = 0L
+
     /** 行車提醒記錄足跡時用的雷達短時預報（騎乘中用路線資料裡的） */
     private var driveRadar: RainNowcast? = null
     private val journeys by lazy { JourneyStore(this) }
@@ -233,6 +246,12 @@ class RideService : Service() {
         stopLocationUpdates()
         startLocationUpdates()
         loops?.cancel()
+        navRoute = null
+        navInstruction = null
+        navNote = null
+        offRouteFixes = 0
+        lastBearing = null
+        route?.let { data -> planNav(LatLon(data.from.latitude, data.from.longitude), null, "規劃路線中…") }
         loops = scope.launch {
             launch { refreshLoop() }
             launch { cameraLoop() }
@@ -349,7 +368,16 @@ class RideService : Service() {
                     recentFixes.addLast(location)
                     while (recentFixes.size > 2 && location.time - recentFixes.first().time > SPEED_WINDOW_MS) recentFixes.removeFirst()
                     val speed = speedKmh().takeUnless { paused }
-                    _live.update { it?.copy(speedKmh = speed, gpsAt = lastGpsAt, gpsAccuracyM = lastGpsAccuracy) }
+                    // 停著或很慢時 GPS 的方位不可靠，地圖沿用上次的方向
+                    if (location.hasBearing() && (speed ?: 0) >= MIN_BEARING_KMH) lastBearing = location.bearing
+                    if (!paused) navigate(location)
+                    _live.update {
+                        it?.copy(
+                            speedKmh = speed, gpsAt = lastGpsAt, gpsAccuracyM = lastGpsAccuracy,
+                            position = LatLon(location.latitude, location.longitude), bearing = lastBearing,
+                            nav = navInstruction, navPath = navRoute?.points, navNote = navNote,
+                        )
+                    }
                     // 停著或移動不到門檻：只更新時速與 GPS 訊號
                     val handled = lastHandled
                     if (handled != null && handled.distanceTo(location) < locationMinM) return
@@ -372,7 +400,7 @@ class RideService : Service() {
             override fun onProviderDisabled(provider: String) = Unit
         }
         // 要提醒測速照相或記錄足跡時需要每幾秒一次的位置，否則 20 秒、100 公尺一次就夠
-        val frequent = recording || (route == null && settings.speedCameras) || routeCameras.isNotEmpty() || fixedCameras.isNotEmpty()
+        val frequent = route != null || recording || (route == null && settings.speedCameras) || routeCameras.isNotEmpty() || fixedCameras.isNotEmpty()
         val interval = if (frequent) CAMERA_LOCATION_MS else LOCATION_MS
         val distance = if (frequent) CAMERA_LOCATION_M else LOCATION_M
         locationIntervalMs = interval
@@ -700,7 +728,48 @@ class RideService : Service() {
             gpsAccuracyM = lastGpsAccuracy,
             gpsStaleMs = GpsSignal.staleMs(locationIntervalMs),
             showGps = !paused,
+            position = lastLocation?.let { LatLon(it.latitude, it.longitude) },
+            bearing = lastBearing,
+            nav = navInstruction,
+            navPath = navRoute?.points,
+            navNote = navNote,
         )
+    }
+
+    /** 查轉彎指示用的路線（Valhalla）；查不到時沿用舊的，畫面只顯示沿路天氣 */
+    private fun planNav(from: LatLon, heading: Float?, note: String) {
+        val data = route ?: return
+        navJob?.cancel()
+        navNote = note
+        lastRerouteAt = System.currentTimeMillis()
+        navJob = scope.launch {
+            val to = LatLon(data.to.latitude, data.to.longitude)
+            // 改道時已經經過的途經點不要再繞回去
+            val via = if (navRoute == null) data.via.map { LatLon(it.latitude, it.longitude) } else emptyList()
+            val planned = Valhalla.route(from, to, data.mode, via, heading)
+            if (planned != null) {
+                navRoute = planned
+                navNote = null
+                offRouteFixes = 0
+            } else {
+                navNote = if (navRoute == null) "無法取得轉彎指示，只提醒沿路天氣" else null
+            }
+            lastLocation?.let { navigate(it) }
+            _live.update { it?.copy(nav = navInstruction, navPath = navRoute?.points, navNote = navNote) }
+        }
+    }
+
+    /** 依目前位置更新轉彎指示；連續幾次偏離路線就從目前位置重新規劃 */
+    private fun navigate(location: Location) {
+        val nav = navRoute ?: return
+        val instruction = NavGuide.instruction(nav, LatLon(location.latitude, location.longitude))
+        navInstruction = instruction
+        val accurate = !location.hasAccuracy() || location.accuracy <= REROUTE_ACCURACY_M
+        if (instruction != null && accurate && instruction.offRouteM > NavGuide.OFF_ROUTE_M) offRouteFixes++ else if (accurate) offRouteFixes = 0
+        val now = System.currentTimeMillis()
+        if (offRouteFixes >= REROUTE_FIXES && now - lastRerouteAt >= REROUTE_MS && navJob?.isActive != true) {
+            planNav(LatLon(location.latitude, location.longitude), lastBearing, "重新規劃路線…")
+        }
     }
 
     /** 足跡記錄中：每 [WEATHER_SAMPLE_MS] 記一次所在位置的天氣（用已查好的預報與雷達） */
@@ -892,6 +961,9 @@ class RideService : Service() {
         finishRecording()
         loops?.cancel()
         loops = null
+        navJob?.cancel()
+        navRoute = null
+        navInstruction = null
         route = null
         drive = false
         recordOnly = false
@@ -983,6 +1055,11 @@ class RideService : Service() {
         private const val RADAR_MS = 10 * 60_000L
         private const val LOCATION_MS = 20_000L
         private const val LOCATION_M = 100f
+
+        /** 改道：連續這麼多筆 GPS 偏離路線、精度在這以內、兩次之間至少隔這麼久 */
+        private const val REROUTE_FIXES = 3
+        private const val REROUTE_ACCURACY_M = 30f
+        private const val REROUTE_MS = 20_000L
         private const val ALERT_MINUTES = 20L
 
         /** 存足跡用，服務停止後仍要把檔案整理完 */
