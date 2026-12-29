@@ -18,8 +18,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.charlie.weather.data.Geo
 import com.charlie.weather.data.LatLon
 import com.charlie.weather.data.RainNowcast
+import com.charlie.weather.data.RideMarker
 import com.charlie.weather.data.TrafficSegment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -76,6 +78,10 @@ fun RideMap(
     rainLines: List<List<LatLon>> = emptyList(),
     /** 即時路況：琥珀＝車多、紅＝壅塞；有路線時是路線本身的分段（和路線同寬，看起來是一條線），沒有時是附近的路（順暢是綠色） */
     traffic: List<TrafficSegment> = emptyList(),
+    /** 已經走過幾公尺：路線前面這段改灰色；0 不畫 */
+    passedM: Double = 0.0,
+    /** 測速點、壅塞、下雨的標示 */
+    markers: List<RideMarker> = emptyList(),
     /** 雷達雨量（未來 1 小時）：半透明色塊，拉遠看得到附近哪裡有雨；貼近時變淡，不蓋住路 */
     radar: RainNowcast? = null,
     /** 畫面底部的卡片總共多高；地圖標示（MapLibre、資料來源）放在它上面 */
@@ -162,6 +168,18 @@ fun RideMap(
     LaunchedEffect(style, route) {
         val s = style ?: return@LaunchedEffect
         (s.getSource(ROUTE_SOURCE) as? GeoJsonSource)?.setGeoJson(lineJson(route.orEmpty()))
+    }
+
+    // 走過的部分：每 10 公尺更新一次
+    LaunchedEffect(style, route, (passedM / 10).roundToInt()) {
+        val s = style ?: return@LaunchedEffect
+        val passed = withContext(Dispatchers.Default) { Geo.firstPart(route.orEmpty(), passedM) }
+        (s.getSource(PASSED_SOURCE) as? GeoJsonSource)?.setGeoJson(lineJson(passed))
+    }
+
+    LaunchedEffect(style, markers) {
+        val s = style ?: return@LaunchedEffect
+        (s.getSource(MARKER_SOURCE) as? GeoJsonSource)?.setGeoJson(markersJson(markers))
     }
 
     // 雨區：地圖上的雨雲跟著地圖移動；雨絲由畫面另外畫，所以地圖每動一次就重新換算畫面位置
@@ -256,6 +274,8 @@ fun RideMap(
 private const val STYLE_LIGHT = "https://tiles.openfreemap.org/styles/positron"
 private const val STYLE_DARK = "https://tiles.openfreemap.org/styles/dark"
 private const val ROUTE_SOURCE = "ride-route"
+private const val PASSED_SOURCE = "ride-passed"
+private const val MARKER_SOURCE = "ride-markers"
 private const val RAIN_SOURCE = "ride-rain"
 private const val RAIN_LINE_SOURCE = "ride-rain-line"
 private const val ME_SOURCE = "ride-me"
@@ -376,12 +396,42 @@ private fun addRouteLayers(style: Style, dark: Boolean) {
         ),
         PropertyFactory.rasterFadeDuration(0f),
     )
-    val ours = listOf(radar, cloud, rainBand, casing, line, traffic)
+    style.addSource(GeoJsonSource(PASSED_SOURCE, lineJson(emptyList())))
+    val passed = LineLayer("ride-passed", PASSED_SOURCE).withProperties(
+        PropertyFactory.lineColor(if (dark) "#64748B" else "#94A3B8"),
+        PropertyFactory.lineWidth(ROUTE_WIDTH),
+        PropertyFactory.lineCap(Property.LINE_CAP_BUTT),
+        PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+    )
+    val ours = listOf(radar, cloud, rainBand, casing, line, traffic, passed)
     var below = routeAnchor(style.layers.map { it.id to (it is SymbolLayer) })
     ours.forEach { layer ->
         below?.let { style.addLayerAbove(layer, it) } ?: style.addLayer(layer)
         below = layer.id
     }
+    // 測速點是橘色圓點；字放在點的下方，外圍描邊才看得清楚
+    style.addSource(GeoJsonSource(MARKER_SOURCE, markersJson(emptyList())))
+    style.addLayer(
+        CircleLayer("ride-camera", MARKER_SOURCE).withProperties(
+            PropertyFactory.circleColor("#F97316"),
+            PropertyFactory.circleRadius(8f),
+            PropertyFactory.circleStrokeColor("#FFFFFF"),
+            PropertyFactory.circleStrokeWidth(2.5f),
+        ).withFilter(Expression.eq(Expression.get("kind"), Expression.literal("CAMERA"))),
+    )
+    style.addLayer(
+        SymbolLayer("ride-marker-text", MARKER_SOURCE).withProperties(
+            PropertyFactory.textField(Expression.get("text")),
+            PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
+            PropertyFactory.textSize(14f),
+            PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+            PropertyFactory.textOffset(arrayOf(0f, 0.9f)),
+            PropertyFactory.textColor(if (dark) "#F1F5F9" else "#0F172A"),
+            PropertyFactory.textHaloColor(if (dark) "#0F172A" else "#FFFFFF"),
+            PropertyFactory.textHaloWidth(2f),
+            PropertyFactory.textPadding(6f),
+        ),
+    )
     // 目前位置在最上面（蓋過路名也沒關係）
     style.addLayer(me)
 }
@@ -389,6 +439,14 @@ private fun addRouteLayers(style: Style, dark: Boolean) {
 private fun pointsJson(points: List<LatLon>): String {
     val coords = points.joinToString(",") { String.format(Locale.US, "[%.6f,%.6f]", it.longitude, it.latitude) }
     return """{"type":"Feature","properties":{},"geometry":{"type":"MultiPoint","coordinates":[$coords]}}"""
+}
+
+private fun markersJson(markers: List<RideMarker>): String {
+    val features = markers.joinToString(",") { m ->
+        val at = String.format(Locale.US, "[%.6f,%.6f]", m.position.longitude, m.position.latitude)
+        """{"type":"Feature","properties":{"kind":"${m.kind.name}","text":"${m.text}"},"geometry":{"type":"Point","coordinates":$at}}"""
+    }
+    return """{"type":"FeatureCollection","features":[$features]}"""
 }
 
 private fun trafficJson(segments: List<TrafficSegment>): String {

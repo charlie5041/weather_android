@@ -174,4 +174,22 @@ class NavGuideTest {
         assertTrue(SunClock.isNight(taipei, at(6, 15)))
         assertFalse(SunClock.isNight(taipei, at(7, 0)))
     }
+
+    @Test
+    fun jamsAndCamerasAreMarkedOnTheMap() {
+        val path = listOf(LatLon(25.0, 121.5), LatLon(25.1, 121.5))
+        val traffic = listOf(RouteTraffic(path, TrafficLevel.JAM, 2_000.0, 3_000.0, 3.2))
+        val markers = RideAhead.markers(emptyList(), listOf(SpeedCamera(path[0], "測試路", 60, null)), traffic, 0.0)
+        assertEquals(listOf("測速 60", "壅塞"), markers.map { it.text })
+        assertEquals(emptyList<RideMarker>(), RideAhead.markers(emptyList(), emptyList(), traffic, 3_000.0))
+    }
+
+    @Test
+    fun firstPartStopsAtTheDistance() {
+        val path = listOf(LatLon(25.0, 121.5), LatLon(25.01, 121.5), LatLon(25.02, 121.5))
+        val part = Geo.firstPart(path, 1_658.55)
+        assertEquals(3, part.size)
+        assertEquals(25.015, part.last().latitude, 1e-4)
+        assertEquals(emptyList<LatLon>(), Geo.firstPart(path, 0.0))
+    }
 }

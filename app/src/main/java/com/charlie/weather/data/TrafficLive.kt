@@ -19,7 +19,24 @@ import java.util.zip.GZIPInputStream
 /** 路況：只分三級；沒有資料的路段不畫（不當成順暢） */
 enum class TrafficLevel { FREE, SLOW, JAM }
 
-data class TrafficSegment(val points: List<LatLon>, val level: TrafficLevel)
+data class TrafficSegment(
+    val points: List<LatLon>,
+    val level: TrafficLevel,
+    /** 目前的平均車速；沒有資料時為 null */
+    val speedKmh: Double? = null,
+)
+
+/** 一個路段的即時狀況 */
+data class LiveSection(val level: TrafficLevel, val speedKmh: Double? = null)
+
+/** 路線上車多或壅塞的一段：[fromM]～[toM] 是離起點幾公尺，[delayMinutes] 是比原本預估多花的時間 */
+data class RouteTraffic(
+    val points: List<LatLon>,
+    val level: TrafficLevel,
+    val fromM: Double,
+    val toM: Double,
+    val delayMinutes: Double,
+)
 
 /** 一次查詢的結果；[note] 是畫面上要說的原因（查到路況時為 null），截圖就看得出為什麼沒有路況 */
 data class TrafficResult(
@@ -50,7 +67,7 @@ class TdxTraffic(
     private var token: Pair<String, Long>? = null
     private var limitedUntil = 0L
     private val shapes = mutableMapOf<String, Map<String, List<LatLon>>>()
-    private val live = mutableMapOf<String, Pair<Long, Map<String, TrafficLevel>>>()
+    private val live = mutableMapOf<String, Pair<Long, Map<String, LiveSection>>>()
 
     /** 外框（南、西、北、東）內有路況的路段 */
     suspend fun segments(south: Double, west: Double, north: Double, east: Double): TrafficResult = lock.withLock {
@@ -83,8 +100,8 @@ class TdxTraffic(
                 failures += "${label(source)}即時格式不符"
                 recent(source) ?: continue
             }
-            levels.forEach { (id, level) ->
-                inside[id]?.let { result += TrafficSegment(it, level) }
+            levels.forEach { (id, section) ->
+                inside[id]?.let { result += TrafficSegment(it, section.level, section.speedKmh) }
             }
             if (levels.isNotEmpty() && shape.isNotEmpty() && levels.keys.none { it in shape }) failures += "${label(source)}路段代碼對不上"
         }
@@ -92,7 +109,7 @@ class TdxTraffic(
     }
 
     /** 這次查不到時先用上次的，太舊就不用 */
-    private fun recent(source: String): Map<String, TrafficLevel>? =
+    private fun recent(source: String): Map<String, LiveSection>? =
         live[source]?.takeIf { System.currentTimeMillis() - it.first < KEEP_MS }?.second
 
     private suspend fun shapesOf(source: String): Map<String, List<LatLon>> {
@@ -113,9 +130,9 @@ class TdxTraffic(
         return parseShapes(text).also { shapes[source] = it }
     }
 
-    private suspend fun liveOf(source: String): Map<String, TrafficLevel> {
+    private suspend fun liveOf(source: String): Map<String, LiveSection> {
         live[source]?.takeIf { System.currentTimeMillis() - it.first < if (it.second.isEmpty()) EMPTY_MS else LIVE_MS }?.let { return it.second }
-        val levels = parseLive(source, get("$BASE/Live/$source?\$format=JSON&\$select=SectionID,CongestionLevel,DataCollectTime"), Instant.now())
+        val levels = parseLive(source, get("$BASE/Live/$source?\$format=JSON&\$select=SectionID,CongestionLevel,TravelSpeed,DataCollectTime"), Instant.now())
         live[source] = System.currentTimeMillis() to levels
         return levels
     }
@@ -275,16 +292,18 @@ class TdxTraffic(
         }
 
         /** [now] 之前超過 [STALE_MINUTES] 分鐘的資料不算即時（省道有些路段停在前一天），不畫 */
-        fun parseLive(source: String, json: String, now: Instant): Map<String, TrafficLevel> {
+        fun parseLive(source: String, json: String, now: Instant): Map<String, LiveSection> {
             val array = items(json)
-            val result = mutableMapOf<String, TrafficLevel>()
+            val result = mutableMapOf<String, LiveSection>()
             for (i in 0 until array.length()) {
                 val item = array.optJSONObject(i) ?: continue
                 val id = item.optString("SectionID").takeIf { it.isNotBlank() } ?: continue
                 val collected = runCatching { OffsetDateTime.parse(item.optString("DataCollectTime")).toInstant() }.getOrNull()
                 if (collected != null && Duration.between(collected, now).toMinutes() > STALE_MINUTES) continue
                 val congestion = if (item.has("CongestionLevel")) item.optString("CongestionLevel").toIntOrNull() else null
-                level(source, congestion)?.let { result[id] = it }
+                // 沒有車速時是負數或 0；太大的是沒車經過時的預設值
+                val speed = item.optDouble("TravelSpeed").takeIf { it > 0 && it <= 150 }
+                level(source, congestion)?.let { result[id] = LiveSection(it, speed) }
             }
             return result
         }
@@ -322,14 +341,20 @@ object TrafficArea {
      * 回傳的點都在路線上，畫出來就是路線本身變色，不會多一條平行的線；反方向與橫向的路不算。
      * TDX 臺北的線形照行車方向畫（2026-12 查證：成對的反向路段多半在左側）。
      * 太短的段併進旁邊比較長的段，拉遠看才不會碎。只回傳車多與壅塞。
+     * [plannedKmh]：路線在離起點幾公尺處原本預估的車速，用來算多花幾分鐘；不給就不算。
      */
-    fun onRoute(segments: List<TrafficSegment>, path: List<LatLon>, km: Double = 0.03): List<TrafficSegment> {
+    fun onRoute(
+        segments: List<TrafficSegment>,
+        path: List<LatLon>,
+        km: Double = 0.03,
+        plannedKmh: (Double) -> Double? = { null },
+    ): List<RouteTraffic> {
         if (path.size < 2 || segments.isEmpty()) return emptyList()
         // 路段的每一小線段放進格子，只比對附近的，長途路線才不會算很久
         val grid = HashMap<Pair<Int, Int>, MutableList<Edge>>()
         segments.forEach { segment ->
             segment.points.zipWithNext { a, b ->
-                val edge = Edge(a, b, bearing(a, b), segment.level)
+                val edge = Edge(a, b, bearing(a, b), segment.level, segment.speedKmh)
                 for (i in cell(minOf(a.latitude, b.latitude))..cell(maxOf(a.latitude, b.latitude))) {
                     for (j in cell(minOf(a.longitude, b.longitude))..cell(maxOf(a.longitude, b.longitude))) {
                         grid.getOrPut(i to j) { mutableListOf() } += edge
@@ -337,7 +362,7 @@ object TrafficArea {
                 }
             }
         }
-        fun levelAt(p: LatLon, heading: Double): TrafficLevel? {
+        fun nearest(p: LatLon, heading: Double): Edge? {
             var best: Edge? = null
             var bestKm = km
             for (i in cell(p.latitude) - 1..cell(p.latitude) + 1) for (j in cell(p.longitude) - 1..cell(p.longitude) + 1) {
@@ -351,10 +376,11 @@ object TrafficArea {
                 }
             }
             // 順暢和沒資料都是路線原本的顏色
-            return best?.level?.takeIf { it != TrafficLevel.FREE }
+            return best?.takeIf { it.level != TrafficLevel.FREE }
         }
 
         val runs = mutableListOf<Run>()
+        var alongKm = 0.0
         path.zipWithNext { a, b ->
             val length = distanceKm(a, b)
             if (length == 0.0) return@zipWithNext
@@ -363,18 +389,35 @@ object TrafficArea {
             for (k in 0 until steps) {
                 val from = between(a, b, k.toDouble() / steps)
                 val to = if (k == steps - 1) b else between(a, b, (k + 1.0) / steps)
-                val level = levelAt(between(a, b, (k + 0.5) / steps), heading)
+                val edge = nearest(between(a, b, (k + 0.5) / steps), heading)
+                val level = edge?.level
+                val step = length / steps
+                val planned = if (edge?.speedKmh != null) plannedKmh(alongKm * 1000) else null
+                val delay = if (planned == null) 0.0 else (step / edge!!.speedKmh!!.coerceAtLeast(MIN_KMH) - step / planned).coerceAtLeast(0.0) * 60
+                alongKm += step
                 val last = runs.lastOrNull()
                 if (last != null && last.level == level) {
                     last.points += to
-                    last.km += length / steps
+                    last.km += step
+                    last.delayMinutes += delay
                 } else {
-                    runs += Run(level, mutableListOf(from, to), length / steps)
+                    runs += Run(level, mutableListOf(from, to), step, delay)
                 }
             }
         }
         mergeShort(runs, (runs.sumOf { it.km } * SHORT_SHARE).coerceIn(SHORT_MIN_KM, SHORT_MAX_KM))
-        return runs.mapNotNull { run -> run.level?.let { TrafficSegment(run.points.toList(), it) } }
+        var fromM = 0.0
+        return runs.mapNotNull { run ->
+            val start = fromM
+            fromM += run.km * 1000
+            run.level?.let { RouteTraffic(run.points.toList(), it, start, fromM, run.delayMinutes) }
+        }
+    }
+
+    /** 從離起點 [alongM] 公尺處到終點，因為路況還會多花幾分鐘（走到一半的路段照剩下的比例算） */
+    fun delayAhead(traffic: List<RouteTraffic>, alongM: Double): Double = traffic.sumOf { t ->
+        val length = t.toM - t.fromM
+        if (length <= 0) 0.0 else t.delayMinutes * ((t.toM - alongM) / length).coerceIn(0.0, 1.0)
     }
 
     /** 從最短的開始，短於 [minKm] 的段併進旁邊比較長的那段 */
@@ -390,25 +433,26 @@ object TrafficArea {
             var last = i
             if (before?.level == level) first = i - 1
             if (after != null && after.level == level) last = i + 1
-            val merged = Run(level, runs[first].points.toMutableList(), runs[first].km)
+            val merged = Run(level, runs[first].points.toMutableList(), runs[first].km, runs[first].delayMinutes)
             for (k in first + 1..last) {
                 merged.points += runs[k].points.drop(1)
                 merged.km += runs[k].km
+                merged.delayMinutes += runs[k].delayMinutes
             }
             for (k in last downTo first) runs.removeAt(k)
             runs.add(first, merged)
         }
     }
 
-    private class Edge(val a: LatLon, val b: LatLon, val bearing: Double, val level: TrafficLevel)
-    private class Run(val level: TrafficLevel?, val points: MutableList<LatLon>, var km: Double)
+    private class Edge(val a: LatLon, val b: LatLon, val bearing: Double, val level: TrafficLevel, val speedKmh: Double?)
+    private class Run(val level: TrafficLevel?, val points: MutableList<LatLon>, var km: Double, var delayMinutes: Double)
 
     private fun cell(degrees: Double) = kotlin.math.floor(degrees / CELL).toInt()
 
     private fun between(a: LatLon, b: LatLon, f: Double) =
         LatLon(a.latitude + (b.latitude - a.latitude) * f, a.longitude + (b.longitude - a.longitude) * f)
 
-    private fun distanceKm(a: LatLon, b: LatLon) = CwaParser.distanceKm(a.latitude, a.longitude, b.latitude, b.longitude)
+    private fun distanceKm(a: LatLon, b: LatLon) = Geo.distanceM(a, b) / 1000
 
     /** 兩點間的方位角（度）；路段很短，用平面近似 */
     private fun bearing(a: LatLon, b: LatLon): Double = Math.toDegrees(
@@ -421,6 +465,9 @@ object TrafficArea {
     private const val CELL = 0.001
     private const val STEP_KM = 0.02
     private const val MAX_TURN = 40.0
+
+    /** 車速低於這個就當作這個，避免一小段塞住算出好幾十分鐘 */
+    private const val MIN_KMH = 5.0
 
     /** 短於路線總長的 1.5%（150～500 公尺）就併掉 */
     private const val SHORT_SHARE = 0.015

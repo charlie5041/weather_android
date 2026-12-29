@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.charlie.weather.data.AheadItem
 import com.charlie.weather.data.AheadKind
+import com.charlie.weather.data.Geo
 import com.charlie.weather.data.GpsSignal
 import com.charlie.weather.data.LatLon
 import com.charlie.weather.data.LiveRide
@@ -226,6 +228,9 @@ fun RideScreen(
     val density = LocalDensity.current
     val puckFraction = 0.66f
     var rainScreen by remember { mutableStateOf(emptyList<Offset>()) }
+    val pathLength = remember(live.navPath) { live.navPath?.let(Geo::lengthM) ?: 0.0 }
+    // 走過的部分改灰色；離路線太遠時不知道走到哪，不畫
+    val passedM = live.nav?.takeIf { it.offRouteM <= NavGuide.OFF_ROUTE_M }?.let { pathLength - it.remainingM } ?: 0.0
     // 底部卡片的實際高度（字體大小、說明有幾行都會變），地圖標示放在它上面
     var bottomCards by remember { mutableStateOf(0) }
     LaunchedEffect(live.rainSpots.isEmpty()) { if (live.rainSpots.isEmpty()) rainScreen = emptyList() }
@@ -252,6 +257,8 @@ fun RideScreen(
                 rainLines = live.rainLines,
                 onRainScreen = { rainScreen = it },
                 traffic = live.traffic,
+                passedM = passedM,
+                markers = live.markers,
                 radar = live.radar,
                 bottomCardsPx = bottomCards,
             )
@@ -279,7 +286,7 @@ fun RideScreen(
         ) {
             val nav = live.nav
             if (nav != null) {
-                TurnCard(nav, live.speedKmh(now), live.camera, live.navNote, colors)
+                TurnCard(nav, live.speedKmh(now), live.camera, live.cameraLimit, live.navNote, colors)
                 Row(verticalAlignment = Alignment.Top) {
                     if (live.ahead.isNotEmpty()) {
                         AheadList(RideAhead.withNavArrival(live.ahead, live.nav, java.time.LocalDateTime.now()), colors, Modifier.weight(1f))
@@ -307,7 +314,7 @@ fun RideScreen(
                     }
                     Spacer(Modifier.width(10.dp))
                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SpeedChip(live.speedKmh(now), colors)
+                        SpeedChip(live.speedKmh(now), live.cameraLimit.takeIf { live.camera != null }, colors)
                         live.weather?.let { WeatherChip(it, night, colors, onRainView) }
                     }
                 }
@@ -383,7 +390,7 @@ private fun Puck(colors: RideColors, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun TurnCard(nav: NavInstruction, speed: Int?, camera: String?, note: String?, colors: RideColors) {
+private fun TurnCard(nav: NavInstruction, speed: Int?, camera: String?, limit: Int?, note: String?, colors: RideColors) {
     Column(Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(22.dp)).clip(RoundedCornerShape(22.dp)).background(colors.card)) {
         Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -407,6 +414,10 @@ private fun TurnCard(nav: NavInstruction, speed: Int?, camera: String?, note: St
                     maxLines = 1,
                 )
                 Text("公里/時", color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
+            }
+            if (camera != null && limit != null) {
+                Spacer(Modifier.width(10.dp))
+                LimitSign(limit)
             }
         }
         val thenText = note ?: nav.then
@@ -618,7 +629,7 @@ private fun Precipitation(snow: Boolean, centers: List<Offset>, modifier: Modifi
     }
 }
 
-/** 「沿路前方」清單：測速照相、開始下雨、路面濕滑、抵達，依距離排 */
+/** 「沿路前方」清單：測速照相、壅塞、開始下雨、路面濕滑、抵達，依距離排 */
 @Composable
 private fun AheadList(items: List<AheadItem>, colors: RideColors, modifier: Modifier = Modifier) {
     Column(
@@ -647,19 +658,36 @@ private fun AheadList(items: List<AheadItem>, colors: RideColors, modifier: Modi
 
 private fun aheadColor(kind: AheadKind) = when (kind) {
     AheadKind.CAMERA -> Color(0xFFF59E0B)
+    AheadKind.JAM -> Color(0xFFDC2626)
     AheadKind.RAIN -> Color(0xFF1E6FB8)
     AheadKind.WET_ROAD -> Color(0xFF64748B)
     AheadKind.ARRIVE -> Color(0xFF16A34A)
 }
 
 @Composable
-private fun SpeedChip(speed: Int?, colors: RideColors) {
+private fun SpeedChip(speed: Int?, limit: Int?, colors: RideColors) {
     Column(
         Modifier.shadow(4.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(colors.glass).padding(horizontal = 14.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(speed?.toString() ?: "–", color = colors.ink, fontSize = 34.sp, fontWeight = FontWeight.Black, lineHeight = 38.sp)
         Text("公里/時", color = colors.ink2, fontSize = 12.sp)
+        limit?.let {
+            Spacer(Modifier.height(6.dp))
+            LimitSign(it)
+        }
+    }
+}
+
+/** 速限標誌：白底紅圈，測速照相接近時才出現 */
+@Composable
+private fun LimitSign(limit: Int) {
+    Box(
+        Modifier.size(44.dp).clip(CircleShape).background(Color.White).border(4.dp, Color(0xFFDC2626), CircleShape)
+            .semantics(mergeDescendants = true) { contentDescription = "速限 $limit" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("$limit", color = Palette.Ink, fontSize = (18.dp.value / LocalDensity.current.fontScale).sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
     }
 }
 

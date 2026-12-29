@@ -26,6 +26,8 @@ data class Maneuver(
     val beginIndex: Int,
     /** 圓環第幾個出口 */
     val exitCount: Int = 0,
+    /** 從這裡走到下一個轉彎預估幾分鐘；沒有資料時為 0 */
+    val minutes: Double = 0.0,
 )
 
 /** 導航用的路線：路線點、每個點從起點算起的距離與轉彎 */
@@ -41,6 +43,17 @@ data class NavRoute(
         for (i in 1 until points.size) cum[i] = cum[i - 1] + Geo.distanceM(points[i - 1], points[i])
     }
     val lengthM: Double get() = cumulativeM.lastOrNull() ?: 0.0
+
+    /** 離起點 [alongM] 公尺處，規劃路線時預估的車速；沒有資料時用整條路線的平均 */
+    fun plannedKmh(alongM: Double): Double? {
+        val i = maneuvers.indexOfLast { cumulativeM[it.beginIndex.coerceIn(cumulativeM.indices)] <= alongM }
+        maneuvers.getOrNull(i)?.takeIf { it.minutes > 0 }?.let { m ->
+            val from = cumulativeM[m.beginIndex.coerceIn(cumulativeM.indices)]
+            val to = maneuvers.getOrNull(i + 1)?.let { cumulativeM[it.beginIndex.coerceIn(cumulativeM.indices)] } ?: lengthM
+            if (to > from) return (to - from) / 1000 / (m.minutes / 60)
+        }
+        return if (durationMinutes > 0 && lengthM > 0) lengthM / 1000 / (durationMinutes / 60) else null
+    }
 }
 
 object Geo {
@@ -50,6 +63,28 @@ object Geo {
         val dx = (b.longitude - a.longitude) * kx
         val dy = (b.latitude - a.latitude) * 110_570.0
         return sqrt(dx * dx + dy * dy)
+    }
+
+    fun lengthM(path: List<LatLon>): Double = path.zipWithNext { a, b -> distanceM(a, b) }.sum()
+
+    /** 路線從起點算起的前 [meters] 公尺 */
+    fun firstPart(path: List<LatLon>, meters: Double): List<LatLon> {
+        if (path.size < 2 || meters <= 0) return emptyList()
+        val out = mutableListOf(path.first())
+        var left = meters
+        for (i in 1 until path.size) {
+            val a = path[i - 1]
+            val b = path[i]
+            val d = distanceM(a, b)
+            if (d > left) {
+                val f = left / d
+                out += LatLon(a.latitude + (b.latitude - a.latitude) * f, a.longitude + (b.longitude - a.longitude) * f)
+                return out
+            }
+            out += b
+            left -= d
+        }
+        return out
     }
 }
 
@@ -118,6 +153,7 @@ object Valhalla {
                     toward = toward(item),
                     beginIndex = offset + item.optInt("begin_shape_index"),
                     exitCount = item.optInt("roundabout_exit_count"),
+                    minutes = item.optDouble("time", 0.0) / 60,
                 )
             }
         }

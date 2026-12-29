@@ -98,4 +98,13 @@ class CameraAlertsTest {
         assertFalse(CameraReportRepository.isDuplicate(listOf(r), LatLon(25.0005, 121.5), 90.0))
         assertFalse(CameraReportRepository.isDuplicate(listOf(r), LatLon(25.01, 121.5), 270.0))
     }
+
+    @Test
+    fun distanceCountsDownUntilPassed() {
+        val camera = SpeedCamera(LatLon(25.01, 121.5), "測試路", 50, null)
+        assertEquals(330, CameraAlerts.metersLeft(camera, LatLon(25.007, 121.5), 400.0))
+        assertNull(CameraAlerts.metersLeft(camera, LatLon(25.0099, 121.5), 100.0))
+        // 沒有正好經過，但已經開始遠離
+        assertNull(CameraAlerts.metersLeft(camera, LatLon(25.0115, 121.5), 80.0))
+    }
 }
