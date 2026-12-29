@@ -210,11 +210,6 @@ class AppSettings(context: Context) {
         set(value) = prefs.edit().putBoolean("asked_notification_permission", value).apply()
 
     /** 用過出門頁的語音輸入；用過就不再顯示搜尋框下的提示 */
-    /** 已下載的離線語音辨識語言代碼（例如 zh-TW）；null＝沒有，語音輸入上網辨識 */
-    var offlineVoiceLanguage: String?
-        get() = prefs.getString("offline_voice_language", null)
-        set(value) = prefs.edit().putString("offline_voice_language", value).apply()
-
     var usedVoiceRoute: Boolean
         get() = prefs.getBoolean("used_voice_route", false)
         set(value) = prefs.edit().putBoolean("used_voice_route", value).apply()

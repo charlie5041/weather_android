@@ -5,7 +5,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognitionService
@@ -68,7 +67,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.charlie.weather.data.AppSettings
 import com.charlie.weather.ui.theme.Palette
 
 /** 麥克風圖示（core 圖示集沒有，照 Material 的 Mic 畫） */
@@ -89,14 +87,14 @@ val RouteVoiceExamples = listOf("從家到公司", "去日月潭", "公司回家
 
 private enum class VoiceState { Listening, Error, Unavailable, NoPermission }
 
-/** 一種辨識方式：手機上的離線辨識器，或某個辨識服務（null＝系統預設），加上語言 */
-private data class VoiceAttempt(val service: ComponentName?, val language: String, val onDevice: Boolean = false)
+/** 一種辨識方式：哪個辨識服務（null＝系統預設）與語言 */
+private data class VoiceAttempt(val service: ComponentName?, val language: String)
 
 /**
  * 依序嘗試的辨識方式：
- * 1. 已在出門設定下載離線語音：用手機上的離線辨識器，不用網路
- * 2. 系統預設的辨識服務，zh-TW（跟抱寶一樣，不要求離線；要求離線而沒有語言包會回報「語言不可用」）
- * 3. Google 的辨識服務（預設是別家時）、語言改用 cmn-Hant-TW
+ * 1. 系統預設的辨識服務，zh-TW（跟抱寶一樣，不要求離線；要求離線而沒有語言包會回報「語言不可用」）
+ * 2. Google 的辨識服務（預設是別家時）、語言改用 cmn-Hant-TW
+ * 聽懂地點後查地址、路線與天氣都要網路，所以不提供離線辨識。
  */
 private fun voiceAttempts(context: Context): List<VoiceAttempt> {
     val google = runCatching {
@@ -107,12 +105,7 @@ private fun voiceAttempts(context: Context): List<VoiceAttempt> {
             .sortedBy { if (it.packageName == "com.google.android.googlequicksearchbox") 0 else 1 }
             .map { ComponentName(it.packageName, it.name) }
     }.getOrDefault(emptyList())
-    val offline = AppSettings(context).offlineVoiceLanguage
-        ?.takeIf { OfflineVoice.supported(context) }
-        ?.let { listOf(VoiceAttempt(null, it, onDevice = true)) }
-        .orEmpty()
-    return offline +
-        VoiceAttempt(null, "zh-TW") +
+    return listOf(VoiceAttempt(null, "zh-TW")) +
         google.map { VoiceAttempt(it, "zh-TW") } +
         VoiceAttempt(null, "cmn-Hant-TW") +
         google.map { VoiceAttempt(it, "cmn-Hant-TW") }
@@ -181,7 +174,6 @@ fun VoiceSheet(
         message = null
         val sr = runCatching {
             when {
-                current.onDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
                 current.service != null -> SpeechRecognizer.createSpeechRecognizer(context, current.service)
                 else -> SpeechRecognizer.createSpeechRecognizer(context)
             }
@@ -324,7 +316,7 @@ fun VoiceSheet(
                 if (onType != null) SheetButton("改用打字", primary = true, modifier = Modifier.weight(1f), onClick = onType)
             }
             Text(
-                if (attempts.firstOrNull()?.onDevice == true) "用手機上的離線語音辨識；不存錄音" else "由系統語音服務辨識，需要網路；不存錄音",
+                "由系統語音服務辨識，需要網路；不存錄音",
                 color = Palette.Ink3,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,
