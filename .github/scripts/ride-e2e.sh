@@ -31,7 +31,7 @@ for t in ${TESTS//,/ }; do
   adb pull "/sdcard/Android/data/$PKG/files/e2e/$t/." "$OUT/$t/" || echo "::warning::拉不到 $t 的截圖"
   for f in $(adb shell ls "/sdcard/rec-$t-*.mp4" 2>/dev/null | tr -d '\r'); do adb pull "$f" "$OUT/$t/"; done
   adb logcat -d > "$OUT/$t/logcat.txt"
-  grep -E "FATAL EXCEPTION|AndroidRuntime" -A20 "$OUT/$t/logcat.txt" | head -80 || true
+  grep -E "FATAL EXCEPTION" -A25 "$OUT/$t/logcat.txt" | head -80 || true
   echo "::endgroup::"
 done
 exit 0

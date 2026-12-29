@@ -13,8 +13,8 @@ if not from_dir.exists():
 try:
     from PIL import Image
 except ImportError:
-    os.system(f"{sys.executable} -m pip install -q pillow")
-    from PIL import Image
+    Image = None
+    print("::warning::沒有 Pillow，不印截圖縮圖")
 
 summary = []
 note = os.environ.get("NOTE", "").strip()
@@ -33,7 +33,7 @@ for scenario in sorted(p for p in from_dir.iterdir() if p.is_dir()):
     if instrument.exists():
         print(instrument.read_text(errors="ignore")[-3000:])
     print("::endgroup::")
-    for shot in sorted(scenario.glob("*.png")):
+    for shot in sorted(scenario.glob("*.png")) if Image else []:
         im = Image.open(shot).convert("RGB")
         im = im.resize((400, int(im.height * 400 / im.width)))
         buf = io.BytesIO()

@@ -88,4 +88,6 @@ jobs:
         if: always()
         env:
           NOTE: ${{ inputs.ref_note }}
-        run: python3 .github/scripts/ride-e2e-report.py e2e-out
+        run: |
+          pip install -q pillow || pip install -q --user --break-system-packages pillow
+          python3 .github/scripts/ride-e2e-report.py e2e-out
