@@ -114,8 +114,9 @@ class TrafficLiveTest {
         val colored = TrafficArea.onRoute(listOf(section(25.001, 25.0028, TrafficLevel.JAM)), long)
         assertEquals(listOf(TrafficLevel.JAM), colored.map { it.level })
         // 前面 110 公尺沒有資料，不能一起塗紅
-        assertEquals(110.0, colored.single().fromM, 30.0)
-        assertEquals(310.0, colored.single().toM, 30.0)
+        // 誤差：比對半徑 30 公尺加一步 20 公尺
+        assertEquals(110.0, colored.single().fromM, 50.0)
+        assertEquals(310.0, colored.single().toM, 50.0)
         // 一樣短的車多照舊併掉
         assertTrue(TrafficArea.onRoute(listOf(section(25.001, 25.0028, TrafficLevel.SLOW)), long).isEmpty())
     }
