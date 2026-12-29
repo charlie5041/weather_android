@@ -34,6 +34,14 @@ class RideTest {
     }
 
     @Test
+    fun shortRouteArrivesOnlyNearTheEnd() {
+        // 600 公尺的路：剩 290 公尺不算抵達（實機走一半就被結束），剩 50 公尺內才算
+        assertEquals(0.06, RideTracker.arriveKm(0.6), 1e-9)
+        assertEquals(0.05, RideTracker.arriveKm(0.2), 1e-9)
+        assertEquals(RideTracker.ARRIVE_KM, RideTracker.arriveKm(20.0), 1e-9)
+    }
+
+    @Test
     fun statusWarnsAboutRainAheadAndArrival() {
         val points = RoutePlanner.sample(path)
         // 前半段乾，後半段 8 點起會下雨
