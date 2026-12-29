@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.charlie.weather.data.AppSettings
+import com.charlie.weather.data.AutoPause
 import com.charlie.weather.data.BackgroundPower
 import com.charlie.weather.data.City
 import com.charlie.weather.data.NotificationPreset
@@ -134,6 +135,7 @@ fun SettingsScreen(
 
     var backgroundOk by remember { mutableStateOf(BackgroundPower.unrestricted(context)) }
     var autoResume by remember { mutableStateOf(settings.autoResume) }
+    var autoPauseMinutes by remember { mutableIntStateOf(settings.autoPauseMinutes) }
     var showParkingCard by remember { mutableStateOf(settings.showParkingCard) }
     var activityAllowed by remember { mutableStateOf(MovementDetector.hasPermission(context)) }
     val activityLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -411,7 +413,7 @@ fun SettingsScreen(
                     when {
                         !autoResume -> "停下來太久會自動結束（只記錄足跡 1 小時、提醒測速 20 分鐘），暫停後要手動按繼續"
                         !activityAllowed -> "需要允許「體能活動」權限才能偵測開始移動；目前仍照舊停太久自動結束"
-                        else -> "停下來超過 5 分鐘自動暫停，暫停不限時間；開始走路、騎車或坐車時自動繼續"
+                        else -> AutoPause.describe(autoPauseMinutes) + "，暫停不限時間；開始走路、騎車或坐車時自動繼續"
                     },
                     autoResume,
                 ) {
@@ -420,6 +422,12 @@ fun SettingsScreen(
                     if (it && !activityAllowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         settings.askedActivityPermission = true
                         activityLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+                    }
+                }
+                if (autoResume) {
+                    ChoiceRow("停多久自動暫停（分鐘）", AutoPause.OPTIONS, autoPauseMinutes, AutoPause::label) {
+                        autoPauseMinutes = it
+                        settings.autoPauseMinutes = it
                     }
                 }
                 HorizontalDivider(color = Palette.Divider)
