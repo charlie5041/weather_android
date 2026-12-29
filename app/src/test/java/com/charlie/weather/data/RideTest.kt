@@ -64,10 +64,13 @@ class RideTest {
         val items = RideAhead.items(whole, 0.5, emptyList(), t)
         assertEquals(AheadKind.ARRIVE, items.last().kind)
         assertTrue(items.any { it.kind == AheadKind.RAIN })
-        val zones = RideAhead.rainZones(whole, 0.5)
-        assertTrue(zones.isNotEmpty())
+        assertTrue(RideAhead.rainSpots(whole, 0.5).isNotEmpty())
+        assertTrue(RideAhead.rainLines(whole, 0.5, null).isNotEmpty())
+        // 已經在下雨：不說「開始下雨」
+        assertTrue(RideAhead.items(whole, 0.5, emptyList(), t, rainingHere = true).none { it.title.startsWith("開始") })
         assertEquals("300 公尺", RideAhead.distanceLabel(0.304))
         assertEquals("1.2 公里", RideAhead.distanceLabel(1.24))
+        assertEquals("165" to "公里", RideAhead.distanceParts(164.5))
 
         // 已經在終點
         val done = RideTracker.status(data, RideTracker.progress(path, LatLon(25.0995, 121.5)), t)
