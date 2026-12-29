@@ -217,6 +217,8 @@ class RideService : Service() {
     /** 語音引擎還沒準備好時先留著的最後一句 */
     private var pendingSpeech: String? = null
     private val navVoice = NavVoice()
+    /** 「全程幾公里、幾分鐘」還沒說 */
+    private var totalPending = false
     /** 「我的位置」的快取預報；直接出發和導航在附近時都用它的氣溫，才不會同一地點兩個數字 */
     private var localWeather: Pair<LatLon, Weather>? = null
 
@@ -311,6 +313,7 @@ class RideService : Service() {
         lastWeatherAlongAt = 0L
         navInstruction = null
         navVoice.reset()
+        totalPending = false
         navNote = null
         offRouteFixes = 0
         lastBearing = null
@@ -425,7 +428,8 @@ class RideService : Service() {
                 // 有路線時只畫車多、壅塞：查到路況但路線上都順暢就不必說原因
                 trafficNote = found.note
                 navInstruction = navInstruction?.let { old -> lastLocation?.let(::instructionAt) ?: old }
-                _live.update { it?.copy(traffic = traffic, trafficNote = trafficNote) }
+                _live.update { it?.copy(nav = navInstruction, traffic = traffic, trafficNote = trafficNote) }
+                if (onRoute != null) announceTotal()
                 // 「沿路前方」的壅塞和抵達時間馬上更新
                 if (route != null) update()
                 if (found.keyRejected) return
@@ -989,8 +993,10 @@ class RideService : Service() {
             // 改道時已經經過的途經點不要再繞回去
             val via = if (navRoute == null) data.via.map { LatLon(it.latitude, it.longitude) } else emptyList()
             val planned = Valhalla.route(from, to, data.mode, via, heading)
+            var first = false
             if (planned != null) {
-                speak(if (navRoute == null) NavVoice.start(planned) else "已重新規劃路線")
+                first = navRoute == null
+                speak(if (first) "開始導航" else "已重新規劃路線")
                 navVoice.reset()
                 navRoute = planned
                 navNote = null
@@ -1008,8 +1014,30 @@ class RideService : Service() {
             if (here != null) navigate(here) else navRoute?.let { navInstruction = NavGuide.instruction(it, it.points.first()) }
             _live.update { it?.copy(nav = navInstruction, navPath = navRoute?.points, navNote = navNote, traffic = traffic) }
             // 「沿路前方」與雨帶馬上改用新的導航路線算，不要等下一次定時更新
-            if (planned != null) update()
+            if (planned != null) {
+                update()
+                if (first) announceTotalSoon()
+            }
         }
+    }
+
+    /**
+     * 全程幾公里、幾分鐘：汽車和機車等第一次路況算進時間後再說，才會和畫面一樣；
+     * 路況太久沒來就先說。
+     */
+    private fun announceTotalSoon() {
+        totalPending = true
+        if (route?.mode != TravelMode.CAR && route?.mode != TravelMode.SCOOTER) return announceTotal()
+        scope.launch {
+            delay(TOTAL_WAIT_MS)
+            announceTotal()
+        }
+    }
+
+    private fun announceTotal() {
+        if (!totalPending) return
+        totalPending = false
+        if (!paused) navInstruction?.let { speak(NavVoice.total(it)) }
     }
 
     /**
@@ -1374,6 +1402,8 @@ class RideService : Service() {
     }
 
     companion object {
+        /** 等第一次路況最多這麼久才說全程時間 */
+        private const val TOTAL_WAIT_MS = 8_000L
         private const val VOICE_ON = "語音已開啟"
         private const val ACTION_STOP = "com.charlie.weather.ride.STOP"
         private const val ACTION_REPORT = "com.charlie.weather.ride.REPORT"

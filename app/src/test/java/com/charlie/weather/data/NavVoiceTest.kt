@@ -45,4 +45,11 @@ class NavVoiceTest {
         assertEquals("即將抵達目的地", NavVoice().next(nav(50.0, kind = TurnKind.ARRIVE, primary = "抵達目的地"), TravelMode.CAR, 40))
         assertNull(NavVoice().next(nav(300.0, kind = TurnKind.STRAIGHT, primary = "直走 中正路"), TravelMode.CAR, 40))
     }
+
+    @Test
+    fun totalUsesTheNumbersOnTheScreen() {
+        // 畫面的分鐘是無條件進位：28.2 分鐘顯示 29
+        val nav = nav(120.0).copy(remainingM = 15_460.0, remainingMinutes = 28.2)
+        assertEquals("全程 15.5 公里，約 29 分鐘", NavVoice.total(nav))
+    }
 }

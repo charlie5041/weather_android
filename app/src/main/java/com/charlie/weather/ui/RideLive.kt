@@ -82,7 +82,6 @@ import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
-import kotlin.math.ceil
 
 private fun liveLabel(live: LiveRide) = when {
     live.paused -> "已暫停"
@@ -818,8 +817,8 @@ private fun barCells(live: LiveRide, now: Long): List<Pair<String, String>> {
         val eta = Instant.ofEpochMilli(now + (nav.remainingMinutes * 60_000).toLong()).atZone(ZoneId.systemDefault())
         return listOf(
             "%02d:%02d".format(Locale.US, eta.hour, eta.minute) to "抵達",
-            "%.0f".format(Locale.US, ceil(nav.remainingMinutes)) to "分鐘",
-            "%.1f".format(Locale.US, nav.remainingM / 1000) to "公里",
+            nav.minutesText to "分鐘",
+            nav.kmText to "公里",
         )
     }
     if (live.paused) return listOf("已暫停" to clockLabel(live.movingMs(now)), "%.1f".format(Locale.US, live.recordedKm ?: 0.0) to "公里")
