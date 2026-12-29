@@ -124,4 +124,64 @@ class GarageTest {
         val item = MaintenanceItem("x", "機油", 1000, 5L, 0.0, 0, lastOdoKm = 25_000.0)
         assertEquals(listOf(item), Maintenance.fromJson(Maintenance.toJson(listOf(item))))
     }
+
+    @Test
+    fun dailyRateFillsDaysWithoutFootprints() {
+        // 1/1 填 10,000、1/31 加油 10,600：平均每天 20 公里
+        val data = GarageData(
+            odometer = Odometer(10_600.0, 31 * day),
+            records = listOf(fuel("a", day, 10_000.0, 5.0), fuel("b", 31 * day, 10_600.0, 5.0)),
+        )
+        assertEquals(20.0, Garage.dailyKm(data)!!, 0.001)
+        // 之後 10 天只記了一趟 50 公里：推算 200 比足跡多，用推算
+        val journeys = listOf(ride("r", 33 * day, 50.0))
+        val est = Garage.estimate(data, journeys, now = 41 * day)!!
+        assertEquals(10_800.0, est.km, 0.001)
+        assertTrue(est.usesRate)
+        assertTrue(est.approximate)
+        // 足跡比推算多（最近騎比較多）就用足跡
+        val busy = listOf(ride("r", 33 * day, 300.0))
+        assertEquals(10_900.0, Garage.estimate(data, busy, now = 41 * day)!!.km, 0.001)
+    }
+
+    @Test
+    fun dailyRateNeedsTwoReadingsFarEnoughApart() {
+        val one = GarageData(odometer = Odometer(10_000.0, day))
+        assertNull(Garage.dailyKm(one))
+        val close = one.copy(odometer = Odometer(10_100.0, 5 * day), records = listOf(fuel("a", day, 10_000.0, 5.0)))
+        assertNull(Garage.dailyKm(close))
+        // 沒有足跡、算不出平均：就是讀數本身，不加「約」
+        val est = Garage.estimate(close, emptyList(), now = 6 * day)!!
+        assertEquals(10_100.0, est.km, 0.001)
+        assertTrue(!est.approximate)
+    }
+
+    @Test
+    fun staleAfterThirtyDaysOrFiveHundredKm() {
+        val data = GarageData(odometer = Odometer(10_000.0, day))
+        assertTrue(!Garage.estimate(data, emptyList(), now = 10 * day)!!.stale)
+        assertTrue(Garage.estimate(data, emptyList(), now = 31 * day)!!.stale)
+        assertTrue(Garage.estimate(data, listOf(ride("r", 2 * day, 520.0, minutes = 600)), now = 3 * day)!!.stale)
+    }
+
+    @Test
+    fun maintenanceDueWithoutFootprintsUsingDailyRate() {
+        // 機油每 1,000 公里，1/31 在 10,600 換；平均每天 20 公里，沒開足跡 50 天後也該到期
+        val oil = MaintenanceItem("oil", "機油", 1000, since = 31 * day, lastOdoKm = 10_600.0)
+        val data = GarageData(
+            odometer = Odometer(10_600.0, 31 * day),
+            items = listOf(oil),
+            records = listOf(fuel("a", day, 10_000.0, 5.0), fuel("b", 31 * day, 10_600.0, 5.0)),
+        )
+        assertTrue(Garage.statuses(data, emptyList(), now = 81 * day).single().due)
+        assertTrue(!Garage.statuses(data, emptyList(), now = 60 * day).single().due)
+    }
+
+    @Test
+    fun fuelWithoutOdometerIsSkippedInEconomyAndKeepsOdometer() {
+        val data = GarageData(odometer = Odometer(10_000.0, day))
+        val d = Garage.addRecord(data, emptyList(), fuel("x", 2 * day, null, 5.0))
+        assertEquals(data.odometer, d.odometer)
+        assertTrue(Garage.economy(d.records).isEmpty())
+    }
 }

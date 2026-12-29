@@ -121,8 +121,8 @@ private sealed interface GarageSheet {
 /** 算好給畫面用的數字 */
 data class GarageSummary(
     val odometerKm: Double?,
-    /** 最後一次填里程之後足跡加上的公里數；沒設定里程表時為 null */
-    val sinceKm: Double?,
+    /** 最後一次填里程之後怎麼估計的（足跡或平均每天推算）；沒設定里程表時為 null */
+    val estimate: com.charlie.weather.data.OdometerEstimate?,
     val statuses: List<MaintenanceStatus>,
     val economy: List<FuelEconomy>,
     val averageKmPerLiter: Double?,
@@ -130,11 +130,12 @@ data class GarageSummary(
 )
 
 fun garageSummary(data: GarageData, journeys: List<com.charlie.weather.data.Journey>, now: Long = System.currentTimeMillis()): GarageSummary {
-    val odo = Garage.odometerKm(data, journeys)
+    val estimate = Garage.estimate(data, journeys, now)
+    val odo = estimate?.km
     val economy = Garage.economy(data.records)
     return GarageSummary(
         odometerKm = odo,
-        sinceKm = data.odometer?.let { Garage.sinceKm(it, journeys) },
+        estimate = estimate,
         statuses = Maintenance.statuses(data.items, journeys, odo, now),
         economy = economy,
         averageKmPerLiter = Garage.averageKmPerLiter(economy),
@@ -420,7 +421,11 @@ private fun GarageHero(summary: GarageSummary, odometerAt: Long?, onEditOdometer
                 Text("設定里程表", color = Palette.Primary, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 6.dp))
                 Text("填一次目前的里程，之後足跡自動往上加；加油時填里程會再校正。", color = Palette.Ink2, fontSize = 12.sp, lineHeight = 16.sp)
             } else {
+                val est = summary.estimate
                 Row(verticalAlignment = Alignment.Bottom) {
+                    if (est?.approximate == true) {
+                        Text("約 ", color = Palette.Ink2, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 6.dp))
+                    }
                     Text(
                         "%,d".format(Locale.US, odo.roundToInt()),
                         color = Palette.Ink,
@@ -431,17 +436,32 @@ private fun GarageHero(summary: GarageSummary, odometerAt: Long?, onEditOdometer
                     )
                     Text(" 公里", color = Palette.Ink2, fontSize = 14.sp, modifier = Modifier.padding(bottom = 6.dp))
                 }
-                val since = summary.sinceKm ?: 0.0
                 Text(
                     buildString {
                         append(odometerAt?.let { dayLabel(it, today, zone) + " " } ?: "")
                         append("填的里程")
-                        if (since >= 0.5) append("＋足跡 %,d 公里".format(Locale.US, since.roundToInt()))
+                        if (est != null && est.approximate) {
+                            if (est.usesRate) {
+                                append("＋推算 %,d 公里（平均每天 %,d）".format(Locale.US, est.addedKm.roundToInt(), est.dailyKm!!.roundToInt()))
+                            } else {
+                                append("＋足跡 %,d 公里".format(Locale.US, est.addedKm.roundToInt()))
+                            }
+                        }
                     },
                     color = Palette.Ink2,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
                 )
+                if (est?.stale == true) {
+                    Text(
+                        "很久沒填了，看一下儀表板，點這裡校正",
+                        color = Palette.Warn,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
             }
         }
     }
@@ -942,6 +962,31 @@ private fun NumberField(value: String, onChange: (String) -> Unit, label: String
     )
 }
 
+/**
+ * 里程表讀數：空白開始，旁邊顯示估計值，按「用估計值」才帶入（等於確認過）。
+ * [estimateKm] 為 null 時不顯示估計（例如修改舊紀錄）。
+ */
+@Composable
+private fun OdoField(value: String, onChange: (String) -> Unit, estimateKm: Double?, emptyHint: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        NumberField(value, onChange, "里程表（看儀表板填）", "公里", decimal = false)
+        if (estimateKm != null && value.isBlank()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "估計約 %,d 公里，$emptyHint".format(Locale.US, estimateKm.roundToInt()),
+                    color = Palette.Ink2,
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { onChange(estimateKm.roundToInt().toString()) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("用估計值", color = Palette.Primary, fontSize = 14.sp)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SaveRow(enabled: Boolean, onSave: () -> Unit, onDelete: (() -> Unit)?) {
     Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1039,7 +1084,7 @@ private fun Double.plain(decimals: Int): String =
 
 /**
  * 加油：單價、公升、金額三個填兩個，第三個自動算（最久沒動的那一格是自動算的）。
- * 里程先帶目前估計的里程，照儀表板改；填了才算得出油耗。
+ * 里程照儀表板填（估計值只顯示在旁邊，按一下才帶入）；沒填的那次不算油耗、也不校正里程表。
  */
 @Composable
 internal fun FuelForm(
@@ -1058,7 +1103,7 @@ internal fun FuelForm(
     var price by remember { mutableStateOf((initial?.pricePerLiter ?: lastPrice(fuel))?.plain(1).orEmpty()) }
     var liters by remember { mutableStateOf(initial?.liters?.plain(2).orEmpty()) }
     var cost by remember { mutableStateOf(initial?.cost?.takeIf { it > 0 }?.toString().orEmpty()) }
-    var odo by remember { mutableStateOf((initial?.odoKm ?: odometerKm)?.roundToInt()?.toString().orEmpty()) }
+    var odo by remember { mutableStateOf(initial?.odoKm?.roundToInt()?.toString().orEmpty()) }
     var full by remember { mutableStateOf(initial?.fullTank ?: true) }
     var note by remember { mutableStateOf(initial?.note.orEmpty()) }
     // 最近改過的排後面；第一格是自動算的
@@ -1091,13 +1136,7 @@ internal fun FuelForm(
                 NumberField(liters, { liters = it; touched("liters") }, "公升", "公升", modifier = Modifier.weight(1f))
             }
             NumberField(cost, { cost = it; touched("cost") }, "金額", "元", decimal = false)
-            NumberField(
-                odo,
-                { odo = it },
-                if (odometerKm != null && initial == null) "里程表（估計 %,d）".format(Locale.US, odometerKm.roundToInt()) else "里程表",
-                "公里",
-                decimal = false,
-            )
+            OdoField(odo, { odo = it }, odometerKm.takeIf { initial == null }, "沒填這次不算油耗")
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(role = Role.Switch) { full = !full }.padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1153,7 +1192,7 @@ internal fun ServiceForm(
         }
     }
     var cost by remember { mutableStateOf(initial?.cost?.takeIf { it > 0 }?.toString().orEmpty()) }
-    var odo by remember { mutableStateOf((initial?.odoKm ?: odometerKm)?.roundToInt()?.toString().orEmpty()) }
+    var odo by remember { mutableStateOf(initial?.odoKm?.roundToInt()?.toString().orEmpty()) }
     var note by remember { mutableStateOf(initial?.note.orEmpty()) }
     // 修改舊紀錄時，原本記的項目可能已經刪掉，名稱照樣留著
     val orphanNames = initial?.items?.filter { n -> items.none { it.name == n } }.orEmpty()
@@ -1168,13 +1207,7 @@ internal fun ServiceForm(
                 }
             }
             NumberField(cost, { cost = it }, "金額", "元", decimal = false)
-            NumberField(
-                odo,
-                { odo = it },
-                if (odometerKm != null && initial == null) "里程表（估計 %,d）".format(Locale.US, odometerKm.roundToInt()) else "里程表",
-                "公里",
-                decimal = false,
-            )
+            OdoField(odo, { odo = it }, odometerKm.takeIf { initial == null }, "沒填就用估計的里程重新算保養")
             OutlinedTextField(note, { note = it.take(80) }, label = { Text("店家、其他項目") }, modifier = Modifier.fillMaxWidth())
             val c = cost.toIntOrNull() ?: 0
             SaveRow(
@@ -1354,7 +1387,8 @@ private fun NewItemForm(existing: Set<String>, onAdd: (name: String, km: Int, da
 
 @Composable
 private fun OdometerForm(current: Double?, onSave: (Double) -> Unit) {
-    var km by remember { mutableStateOf(current?.roundToInt()?.toString().orEmpty()) }
+    // 空白開始：照儀表板填，不要直接存估計值
+    var km by remember { mutableStateOf("") }
     Column {
         SheetTitle("里程表", "照儀表板上的總里程填")
         FormColumn {
