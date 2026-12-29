@@ -117,7 +117,7 @@ class RideE2ETest {
         h.shots.take("drive_started")
         h.swipeFromRecents()
         h.holdAt(TAIPEI_STATION, seconds = 8)
-        h.check("drive_continues_on_swipe", RideService.active.value, "直接出發：滑掉後繼續")
+        h.check("drive_continues_on_swipe", RideService.live.value != null, "直接出發：滑掉後繼續")
         h.shots.take("after_swipe_drive")
     }
 
@@ -169,7 +169,7 @@ class RideHarness {
     val inst = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
     val ctx: android.content.Context = inst.targetContext
     val gps = FakeGps(ctx)
-    var shots = Shots(ctx, "setup", inst)
+    var shots = Shots(ctx, "setup", inst) { dismissAnr() }
     private var scenario: ActivityScenario<MainActivity>? = null
 
     fun shell(cmd: String): String =
@@ -187,7 +187,7 @@ class RideHarness {
 
     fun begin(name: String) {
         shots.close()
-        shots = Shots(ctx, name, inst)
+        shots = Shots(ctx, name, inst) { dismissAnr() }
         shots.note("SCENARIO $name")
     }
 
@@ -288,16 +288,49 @@ class RideHarness {
         return here
     }
 
-    /** 打開最近使用的 App，把這個 App 的卡片往上滑掉 */
+    /**
+     * 打開最近使用的 App 按「全部清除」（等於把卡片滑掉，系統一樣會呼叫 onTaskRemoved）。
+     * 模擬器的桌面 App 常卡住，直接滑卡片不可靠。
+     */
     fun swipeFromRecents() {
         val device = androidx.test.uiautomator.UiDevice.getInstance(inst)
-        device.pressRecentApps()
-        Thread.sleep(2500)
-        shots.take("recents")
-        device.swipe(device.displayWidth / 2, device.displayHeight / 2, device.displayWidth / 2, 40, 12)
+        val clear = java.util.regex.Pattern.compile("Clear all|全部清除|清除全部")
+        var cleared = false
+        for (attempt in 1..3) {
+            device.pressRecentApps()
+            Thread.sleep(3000)
+            dismissAnr()
+            var button = device.findObject(androidx.test.uiautomator.By.text(clear))
+            repeat(4) {
+                if (button == null) {
+                    device.swipe(device.displayWidth / 5, device.displayHeight / 2, device.displayWidth * 4 / 5, device.displayHeight / 2, 15)
+                    Thread.sleep(800)
+                    button = device.findObject(androidx.test.uiautomator.By.text(clear))
+                }
+            }
+            shots.take("recents")
+            if (button != null) {
+                button.click()
+                cleared = true
+                break
+            }
+            device.pressHome()
+            Thread.sleep(1500)
+        }
+        shots.note("最近使用的 App：${if (cleared) "已全部清除" else "找不到全部清除"}")
         Thread.sleep(1500)
         device.pressHome()
         scenario = null
+    }
+
+    /** 模擬器的桌面 App 常跳「沒有回應」，按「等待」關掉，免得蓋住截圖 */
+    fun dismissAnr() {
+        val device = androidx.test.uiautomator.UiDevice.getInstance(inst)
+        repeat(2) {
+            val wait = device.findObject(androidx.test.uiautomator.By.text(java.util.regex.Pattern.compile("Wait|等待"))) ?: return
+            wait.click()
+            Thread.sleep(500)
+        }
     }
 
     fun summary(l: com.charlie.weather.data.LiveRide? = RideService.live.value): String {
@@ -350,7 +383,12 @@ class FakeGps(private val ctx: android.content.Context) {
 }
 
 /** 截圖與狀態記錄，存在 Android/data/<套件>/files/e2e/<情境>/ */
-class Shots(ctx: android.content.Context, name: String, private val inst: android.app.Instrumentation) {
+class Shots(
+    ctx: android.content.Context,
+    name: String,
+    private val inst: android.app.Instrumentation,
+    private val beforeShot: () -> Unit = {},
+) {
     private val dir = java.io.File(ctx.getExternalFilesDir(null), "e2e/$name").apply {
         deleteRecursively()
         mkdirs()
@@ -360,6 +398,7 @@ class Shots(ctx: android.content.Context, name: String, private val inst: androi
     private val start = System.currentTimeMillis()
 
     fun take(label: String) {
+        beforeShot()
         val bmp = inst.uiAutomation.takeScreenshot() ?: return note("SHOT 失敗 $label")
         val file = java.io.File(dir, "%02d_%s.png".format(n++, label))
         file.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }

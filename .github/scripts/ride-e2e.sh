@@ -15,6 +15,8 @@ adb shell input keyevent 82
 adb install -r -g app/build/outputs/apk/debug/app-debug.apk
 adb install -r -g app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell appops set $PKG android:mock_location allow
+# App 用繁體中文（地名、日期和手機上一樣）；模擬器系統語言維持英文
+adb shell cmd locale set-app-locales $PKG --locales zh-TW || true
 
 for t in ${TESTS//,/ }; do
   echo "::group::情境 $t"
