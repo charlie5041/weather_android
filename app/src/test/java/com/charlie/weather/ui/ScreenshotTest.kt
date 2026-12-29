@@ -342,6 +342,7 @@ class ScreenshotTest {
                     remainingMinutes = 21.0,
                     offRouteM = 3.0,
                 ),
+                weather = com.charlie.weather.data.NowWeather(temperature = 18.0, weatherCode = 63, rainMm = 2.4, wet = true),
             ),
             onReportCamera = {},
             onStop = {},

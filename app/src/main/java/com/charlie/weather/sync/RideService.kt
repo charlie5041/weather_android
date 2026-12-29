@@ -39,6 +39,7 @@ import com.charlie.weather.data.GpsSignal
 import com.charlie.weather.data.JourneyStore
 import com.charlie.weather.data.LatLon
 import com.charlie.weather.data.LocationProvider
+import com.charlie.weather.data.NowWeather
 import com.charlie.weather.data.RainNowcast
 import com.charlie.weather.data.ReportResult
 import com.charlie.weather.data.LiveRide
@@ -162,6 +163,9 @@ class RideService : Service() {
 
     /** 行車提醒記錄足跡時用的雷達短時預報（騎乘中用路線資料裡的） */
     private var driveRadar: RainNowcast? = null
+
+    /** 目前位置的天氣，畫面顯示用 */
+    private var nowWeather: NowWeather? = null
     private val journeys by lazy { JourneyStore(this) }
 
     private var tts: TextToSpeech? = null
@@ -323,7 +327,7 @@ class RideService : Service() {
                 val radar = withContext(Dispatchers.IO) { repository.nowcast() }
                 route = route?.copy(nowcast = radar ?: route?.nowcast)
                 lastRadar = System.currentTimeMillis()
-            } else if (route == null && recording && System.currentTimeMillis() - lastRadar >= RADAR_MS) {
+            } else if (route == null && (recording || drive) && System.currentTimeMillis() - lastRadar >= RADAR_MS) {
                 driveRadar = withContext(Dispatchers.IO) { repository.nowcast() } ?: driveRadar
                 lastRadar = System.currentTimeMillis()
             }
@@ -443,6 +447,7 @@ class RideService : Service() {
         climb = ClimbCounter()
         weatherSamples.clear()
         driveRadar = null
+        nowWeather = null
         recordJob = scope.launch {
             withContext(Dispatchers.IO) { journeys.begin() }
             while (isActive) {
@@ -683,6 +688,7 @@ class RideService : Service() {
         val progress = RideTracker.progress(data.path, LatLon(location.latitude, location.longitude))
         val status = RideTracker.status(data, progress, now)
         notify(ID_ONGOING, ongoing(status.title, status.text))
+        nowWeather = routeWeather(data, progress.fraction, location, now)?.let { NowWeather(it.temperature, it.weatherCode, it.rainMm, it.wet) } ?: nowWeather
         publish(status.title, status.text)
         sampleWeather(data, progress.fraction, location, now)
         val rain = status.rainAhead
@@ -751,6 +757,7 @@ class RideService : Service() {
             nav = navInstruction,
             navPath = navRoute?.points,
             navNote = navNote,
+            weather = nowWeather,
         )
     }
 
@@ -797,12 +804,18 @@ class RideService : Service() {
         if (!recording) return
         val time = System.currentTimeMillis()
         if (weatherSamples.lastOrNull()?.let { time - it.time < WEATHER_SAMPLE_MS } == true) return
-        val stop = RideTracker.ahead(data, fraction, now).stops.firstOrNull() ?: return
+        weatherSamples += routeWeather(data, fraction, location, now) ?: return
+        journeys.appendWeather(weatherSamples.last())
+    }
+
+    /** 有路線時所在位置的天氣：路線上下一個點的預報，加上這個位置的雷達 */
+    private fun routeWeather(data: RouteData, fraction: Double, location: Location, now: LocalDateTime): WeatherSample? {
+        val stop = RideTracker.ahead(data, fraction, now).stops.firstOrNull() ?: return null
         val radarMm = data.nowcast?.takeIf { it.covers(now, now) }?.at(location.latitude, location.longitude)
         val mm = radarMm ?: stop.nowcastMm ?: stop.hour?.precipitation
         val wet = if (radarMm != null) stop.rainingNow || radarMm >= RainNowcast.WET_MM else stop.wet
-        weatherSamples += WeatherSample(
-            time = time,
+        return WeatherSample(
+            time = System.currentTimeMillis(),
             position = LatLon(location.latitude, location.longitude),
             temperature = stop.hour?.temperature,
             weatherCode = stop.hour?.weatherCode,
@@ -810,7 +823,6 @@ class RideService : Service() {
             wet = wet,
             place = stop.place,
         )
-        journeys.appendWeather(weatherSamples.last())
     }
 
     /**
@@ -818,11 +830,26 @@ class RideService : Service() {
      * 每 10 分鐘的雷達短時預報，不另外查預報。
      */
     private suspend fun sampleDriveWeather() {
-        if (!recording) return
         val location = lastLocation ?: return
         val time = System.currentTimeMillis()
-        if (weatherSamples.lastOrNull()?.let { time - it.time < WEATHER_SAMPLE_MS } == true) return
         val now = LocalDateTime.now()
+        if (drive) {
+            // 直接出發也在畫面上顯示目前天氣（不記錄足跡時也要）
+            val cachedHour = withContext(Dispatchers.Default) { repository.primaryCity()?.let { repository.cached(it) } }
+                ?.hourly?.lastOrNull { !it.time.isAfter(now) }
+            val mmNow = driveRadar?.takeIf { it.covers(now, now) }?.at(location.latitude, location.longitude)
+            if (cachedHour != null || mmNow != null) {
+                nowWeather = NowWeather(
+                    temperature = cachedHour?.temperature,
+                    weatherCode = cachedHour?.weatherCode,
+                    rainMm = mmNow ?: cachedHour?.precipitation,
+                    wet = if (mmNow != null) mmNow >= RainNowcast.WET_MM else cachedHour?.let(Commute::isWet) == true,
+                )
+                _live.update { it?.copy(weather = nowWeather) }
+            }
+        }
+        if (!recording) return
+        if (weatherSamples.lastOrNull()?.let { time - it.time < WEATHER_SAMPLE_MS } == true) return
         val hour = withContext(Dispatchers.Default) { repository.primaryCity()?.let { repository.cached(it) } }
             ?.hourly?.lastOrNull { !it.time.isAfter(now) }
         val radarMm = driveRadar?.takeIf { it.covers(now, now) }?.at(location.latitude, location.longitude)

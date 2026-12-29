@@ -20,6 +20,16 @@ data class RideProgress(
  * App 內進行中橫條與騎乘中畫面顯示的即時狀態，內容與常駐通知相同。
  * [routeName] 為 null 時是不設目的地的行車提醒，或 [recordOnly] 的單純記錄足跡。
  */
+/** 騎乘畫面右上角的目前天氣 */
+data class NowWeather(
+    val temperature: Double?,
+    val weatherCode: Int?,
+    /** 1 小時雨量（公釐）：雷達短時預報，沒有時用逐時預報 */
+    val rainMm: Double?,
+    /** 正在下雨（雷達達到下雨門檻，或預報這小時會下） */
+    val wet: Boolean,
+)
+
 data class LiveRide(
     val routeName: String?,
     val title: String,
@@ -55,6 +65,8 @@ data class LiveRide(
     val navPath: List<LatLon>? = null,
     /** 導航路線的狀態說明，例：「規劃路線中…」「重新規劃路線…」 */
     val navNote: String? = null,
+    /** 目前位置的天氣（雷達優先，其次逐時預報）；還沒有資料時為 null */
+    val weather: NowWeather? = null,
 ) {
     /** 現在的 GPS 訊號：畫面每秒重算，斷訊時不用等服務下次更新 */
     fun gps(now: Long): GpsSignal? =
