@@ -10,6 +10,10 @@ on:
         description: "要跑的情境，逗號分隔；空白＝全部（cityRoute,offRoute,swipeAway,speedCamera）"
         type: string
         default: ""
+      gpu:
+        description: "模擬器繪圖方式（swiftshader_indirect、swangle_indirect、guest）"
+        type: string
+        default: "swiftshader_indirect"
       ref_note:
         description: "備註（例如要驗證哪個 PR），只顯示在摘要"
         type: string
@@ -69,7 +73,7 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu ${{ inputs.gpu || 'swiftshader_indirect' }} -no-snapshot -noaudio -no-boot-anim -camera-back none
           script: bash .github/scripts/ride-e2e.sh
 
       - name: 上傳截圖、錄影與記錄

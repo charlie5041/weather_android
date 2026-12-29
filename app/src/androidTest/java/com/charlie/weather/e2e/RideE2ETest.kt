@@ -45,6 +45,7 @@ class RideE2ETest {
 
     @After
     fun tearDown() {
+        h.finishTrafficWatch()
         if (RideService.active.value) RideService.stop(h.ctx, discard = true)
         Thread.sleep(1500)
         h.gps.stop()
@@ -185,6 +186,43 @@ class RideHarness {
         shell("dumpsys deviceidle whitelist +$pkg")
     }
 
+    private var trafficWatch: Thread? = null
+    private val areaTraffic = java.util.concurrent.atomic.AtomicInteger(0)
+    private val routeTrafficStates = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /**
+     * 有路線時路況只畫路線上的車多／壅塞，不該出現順暢（FREE）。每 100 毫秒看一次 live
+     * （每秒取樣會漏掉一閃而過的整片附近路況），出現就記下來。
+     */
+    private fun watchRouteTraffic() {
+        if (trafficWatch != null) return
+        trafficWatch = Thread {
+            var last: com.charlie.weather.data.LiveRide? = null
+            while (!Thread.currentThread().isInterrupted) {
+                val live = RideService.live.value
+                if (live !== last && live != null) {
+                    last = live
+                    if (live.navPath != null && live.traffic.isNotEmpty()) routeTrafficStates.incrementAndGet()
+                    if (live.navPath != null && live.traffic.any { it.level == com.charlie.weather.data.TrafficLevel.FREE }) {
+                        if (areaTraffic.incrementAndGet() <= 5) {
+                            shots.note("AREA_TRAFFIC path=${live.navPath.size} 路況=${live.traffic.groupingBy { it.level }.eachCount()}")
+                        }
+                    }
+                }
+                try { Thread.sleep(100) } catch (e: InterruptedException) { break }
+            }
+        }.apply { isDaemon = true; start() }
+    }
+
+    fun finishTrafficWatch() {
+        val t = trafficWatch ?: return
+        t.interrupt()
+        t.join(1000)
+        trafficWatch = null
+        check("no_area_traffic_on_route", areaTraffic.get() == 0,
+            "有路線時出現順暢路段 ${areaTraffic.get()} 次（路線上有路況的狀態 ${routeTrafficStates.get()} 次）")
+    }
+
     fun begin(name: String) {
         shots.close()
         shots = Shots(ctx, name, inst) { dismissAnr() }
@@ -208,6 +246,7 @@ class RideHarness {
 
     /** 在起點等定位、查路線（真的網路查詢）、開始導航並打開導航畫面 */
     fun startRoute(from: LatLon, to: LatLon): com.charlie.weather.data.RouteData {
+        watchRouteTraffic()
         holdAt(from, seconds = 3)
         launchApp()
         Thread.sleep(2000)
