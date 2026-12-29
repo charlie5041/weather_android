@@ -12,6 +12,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -61,12 +63,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.charlie.weather.data.AheadItem
+import com.charlie.weather.data.AheadKind
 import com.charlie.weather.data.GpsSignal
 import com.charlie.weather.data.LatLon
 import com.charlie.weather.data.LiveRide
 import com.charlie.weather.data.NavGuide
 import com.charlie.weather.data.NavInstruction
 import com.charlie.weather.data.NowWeather
+import com.charlie.weather.data.RideAhead
 import com.charlie.weather.data.SunClock
 import com.charlie.weather.data.TurnKind
 import com.charlie.weather.ui.theme.Palette
@@ -217,6 +222,8 @@ fun RideScreen(
     var overview by rememberSaveable { mutableStateOf(false) }
     val density = LocalDensity.current
     val puckFraction = 0.66f
+    var rainScreen by remember { mutableStateOf(emptyList<Offset>()) }
+    LaunchedEffect(live.rainZones.isEmpty()) { if (live.rainZones.isEmpty()) rainScreen = emptyList() }
     Box(Modifier.fillMaxSize().background(colors.mapPlaceholder)) {
         if (showMap) {
             RideMap(
@@ -229,13 +236,24 @@ fun RideScreen(
                 topInsetPx = with(density) { 260.dp.roundToPx() },
                 bottomInsetPx = with(density) { 170.dp.roundToPx() },
                 modifier = Modifier.fillMaxSize(),
+                rainSpots = live.rainZones.flatten().take(MAX_RAIN_SPOTS),
+                onRainScreen = { rainScreen = it },
             )
         }
         if (live.position != null && !overview) {
             Puck(colors, Modifier.align(BiasAlignment(0f, puckFraction * 2 - 1)))
         }
-        live.weather?.takeIf { it.wet }?.let { w ->
-            Precipitation(snow = w.weatherCode?.let(WeatherCodes::isSnow) == true, centerY = puckFraction, modifier = Modifier.fillMaxSize())
+        // 雨絲：前方預報會下雨的地方（跟著地圖），加上目前位置正在下雨時的位置附近
+        val wetHere = live.weather?.wet == true && live.position != null && !overview
+        if (wetHere || rainScreen.isNotEmpty()) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val here = Offset(constraints.maxWidth / 2f, constraints.maxHeight * puckFraction)
+                Precipitation(
+                    snow = live.weather?.weatherCode?.let(WeatherCodes::isSnow) == true,
+                    centers = rainScreen + listOfNotNull(here.takeIf { wetHere }),
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
         if (live.camera != null) CameraGlow(Modifier.fillMaxSize())
 
@@ -247,7 +265,11 @@ fun RideScreen(
             if (nav != null) {
                 TurnCard(nav, live.speedKmh(now), live.camera, live.navNote, colors)
                 Row(verticalAlignment = Alignment.Top) {
-                    AheadCard("沿路前方", live.title, live.detail, colors, Modifier.weight(1f))
+                    if (live.ahead.isNotEmpty()) {
+                        AheadList(live.ahead, colors, Modifier.weight(1f))
+                    } else {
+                        AheadCard("沿路前方", live.title, live.detail, colors, Modifier.weight(1f))
+                    }
                     live.weather?.let {
                         Spacer(Modifier.width(10.dp))
                         WeatherChip(it, night, colors)
@@ -255,13 +277,17 @@ fun RideScreen(
                 }
             } else {
                 Row(verticalAlignment = Alignment.Top) {
-                    AheadCard(
-                        label = if (live.routeName != null) "沿路前方" else liveLabel(live),
-                        title = live.title,
-                        detail = live.navNote?.let { "$it\n${live.detail}" } ?: live.detail,
-                        colors = colors,
-                        modifier = Modifier.weight(1f),
-                    )
+                    if (live.ahead.isNotEmpty()) {
+                        AheadList(live.ahead, colors, Modifier.weight(1f))
+                    } else {
+                        AheadCard(
+                            label = if (live.routeName != null) "沿路前方" else liveLabel(live),
+                            title = live.title,
+                            detail = live.navNote?.let { "$it\n${live.detail}" } ?: live.detail,
+                            colors = colors,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                     Spacer(Modifier.width(10.dp))
                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         SpeedChip(live.speedKmh(now), colors)
@@ -509,11 +535,11 @@ private fun WeatherChip(weather: NowWeather, night: Boolean, colors: RideColors)
 }
 
 /**
- * 正在下雨／下雪：目前位置附近的雨絲或雪花（中間濃、往外淡，不整片下）。
- * 系統關掉動畫時畫成不動的一層。
+ * 雨絲／雪花：畫在每個 [centers]（畫面座標）附近，中間濃、往外淡，不整片下。
+ * 用在目前位置正在下雨，以及地圖上前方預報會下雨的地方。系統關掉動畫時畫成不動的一層。
  */
 @Composable
-private fun Precipitation(snow: Boolean, centerY: Float, modifier: Modifier = Modifier) {
+private fun Precipitation(snow: Boolean, centers: List<Offset>, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val animationsOff = remember(context) {
         android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
@@ -525,35 +551,75 @@ private fun Precipitation(snow: Boolean, centerY: Float, modifier: Modifier = Mo
         animationSpec = infiniteRepeatable(tween(if (snow) 6000 else 1100, easing = LinearEasing)),
         label = "fall",
     )
+    // 每一團的雨滴：相對中心的位置（-1～1）與速度
     val drops = remember(snow) {
         val random = java.util.Random(7)
-        List(if (snow) 70 else 110) { Triple(random.nextFloat(), random.nextFloat(), 0.6f + random.nextFloat() * 0.8f) }
+        List(if (snow) 22 else 34) { Triple(random.nextFloat() * 2 - 1, random.nextFloat(), 0.6f + random.nextFloat() * 0.8f) }
     }
     val color = if (snow) Color.White else Color(0xFF1E6FB8)
-    Canvas(modifier.semantics { contentDescription = if (snow) "目前位置正在下雪" else "目前位置正在下雨" }) {
-        val center = Offset(size.width / 2, size.height * centerY)
-        val radius = size.minDimension * 0.75f
+    Canvas(modifier) {
+        val radius = 90.dp.toPx()
         val t = if (animationsOff) 0f else fall
-        drops.forEach { (x, y, speed) ->
-            val px = x * size.width
-            val py = ((y + t * speed) % 1f) * size.height
-            val distance = (Offset(px, py) - center).getDistance()
-            val fade = (1f - distance / radius).coerceIn(0f, 1f)
-            if (fade <= 0f) return@forEach
-            if (snow) {
-                drawCircle(color.copy(alpha = 0.85f * fade), radius = 2.5.dp.toPx() * speed, center = Offset(px + 6.dp.toPx() * kotlin.math.sin((t + x) * 6.28f), py))
-            } else {
-                val length = 16.dp.toPx() * speed
-                drawLine(
-                    color.copy(alpha = 0.55f * fade),
-                    start = Offset(px, py),
-                    end = Offset(px - length * 0.18f, py + length),
-                    strokeWidth = 1.6.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
+        centers.forEach { center ->
+            if (center.x < -radius || center.y < -radius || center.x > size.width + radius || center.y > size.height + radius) return@forEach
+            drops.forEach { (dx, y, speed) ->
+                val px = center.x + dx * radius
+                val py = center.y - radius + ((y + t * speed) % 1f) * radius * 2
+                val distance = (Offset(px, py) - center).getDistance()
+                val fade = (1f - distance / radius).coerceIn(0f, 1f)
+                if (fade <= 0f) return@forEach
+                if (snow) {
+                    drawCircle(color.copy(alpha = 0.85f * fade), radius = 2.5.dp.toPx() * speed, center = Offset(px + 6.dp.toPx() * kotlin.math.sin((t + dx) * 6.28f), py))
+                } else {
+                    val length = 16.dp.toPx() * speed
+                    drawLine(
+                        color.copy(alpha = 0.6f * fade),
+                        start = Offset(px, py),
+                        end = Offset(px - length * 0.18f, py + length),
+                        strokeWidth = 1.6.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                }
             }
         }
     }
+}
+
+/** 「沿路前方」清單：測速照相、開始下雨、路面濕滑、抵達，依距離排 */
+@Composable
+private fun AheadList(items: List<AheadItem>, colors: RideColors, modifier: Modifier = Modifier) {
+    Column(
+        modifier.shadow(4.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(colors.glass)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text("沿路前方", color = colors.ink2, fontSize = 12.sp)
+        items.forEach { item ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(10.dp).clip(CircleShape).background(aheadColor(item.kind)))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    RideAhead.distanceLabel(item.km),
+                    color = colors.ink,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.width(64.dp),
+                    maxLines = 1,
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(item.title, color = colors.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    item.detail?.let { Text(it, color = colors.ink2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                }
+            }
+        }
+    }
+}
+
+private fun aheadColor(kind: AheadKind) = when (kind) {
+    AheadKind.CAMERA -> Color(0xFFF59E0B)
+    AheadKind.RAIN -> Color(0xFF1E6FB8)
+    AheadKind.WET_ROAD -> Color(0xFF64748B)
+    AheadKind.ARRIVE -> Color(0xFF16A34A)
 }
 
 @Composable
@@ -733,3 +799,6 @@ private fun CameraGlow(modifier: Modifier = Modifier) {
         }
     }
 }
+
+/** 地圖上最多畫幾團雨（太多會拖慢畫面） */
+private const val MAX_RAIN_SPOTS = 12

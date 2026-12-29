@@ -7,7 +7,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -26,6 +28,7 @@ import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
@@ -52,6 +55,9 @@ fun RideMap(
     topInsetPx: Int,
     bottomInsetPx: Int,
     modifier: Modifier = Modifier,
+    /** 前方預報會下雨的點：地圖上畫一團淡淡的雨雲，並把它們在畫面上的位置交給 [onRainScreen] 畫雨絲 */
+    rainSpots: List<LatLon> = emptyList(),
+    onRainScreen: (List<Offset>) -> Unit = {},
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -113,6 +119,29 @@ fun RideMap(
         (s.getSource(ROUTE_SOURCE) as? GeoJsonSource)?.setGeoJson(lineJson(route.orEmpty()))
     }
 
+    // 雨區：地圖上的雨雲跟著地圖移動；雨絲由畫面另外畫，所以地圖每動一次就重新換算畫面位置
+    val spots by rememberUpdatedState(rainSpots)
+    val report by rememberUpdatedState(onRainScreen)
+    LaunchedEffect(style, rainSpots) {
+        val s = style ?: return@LaunchedEffect
+        (s.getSource(RAIN_SOURCE) as? GeoJsonSource)?.setGeoJson(pointsJson(rainSpots))
+        map?.let { m -> report(spots.map { m.projection.toScreenLocation(LatLng(it.latitude, it.longitude)).let { p -> Offset(p.x, p.y) } }) }
+    }
+    DisposableEffect(map) {
+        val m = map ?: return@DisposableEffect onDispose {}
+        val project = {
+            report(spots.map { m.projection.toScreenLocation(LatLng(it.latitude, it.longitude)).let { p -> Offset(p.x, p.y) } })
+        }
+        val move = MapLibreMap.OnCameraMoveListener { project() }
+        val idle = MapLibreMap.OnCameraIdleListener { project() }
+        m.addOnCameraMoveListener(move)
+        m.addOnCameraIdleListener(idle)
+        onDispose {
+            m.removeOnCameraMoveListener(move)
+            m.removeOnCameraIdleListener(idle)
+        }
+    }
+
     LaunchedEffect(map, style, position, bearing, overview, route) {
         val m = map ?: return@LaunchedEffect
         if (style == null) return@LaunchedEffect
@@ -142,6 +171,7 @@ fun RideMap(
 private const val STYLE_LIGHT = "https://tiles.openfreemap.org/styles/positron"
 private const val STYLE_DARK = "https://tiles.openfreemap.org/styles/dark"
 private const val ROUTE_SOURCE = "ride-route"
+private const val RAIN_SOURCE = "ride-rain"
 private const val FOLLOW_ZOOM = 16.0
 private val TAIWAN = LatLon(23.7, 121.0)
 
@@ -155,6 +185,14 @@ private fun chineseLabels(style: Style) {
 
 private fun addRouteLayers(style: Style, dark: Boolean) {
     style.addSource(GeoJsonSource(ROUTE_SOURCE, lineJson(emptyList())))
+    style.addSource(GeoJsonSource(RAIN_SOURCE, pointsJson(emptyList())))
+    // 前方會下雨的地方：一團淡淡的雨雲（模糊的圓），畫在路線下面
+    val cloud = CircleLayer("ride-rain-cloud", RAIN_SOURCE).withProperties(
+        PropertyFactory.circleColor(if (dark) "#94A3B8" else "#64748B"),
+        PropertyFactory.circleOpacity(if (dark) 0.35f else 0.28f),
+        PropertyFactory.circleRadius(46f),
+        PropertyFactory.circleBlur(1f),
+    )
     val casing = LineLayer("ride-route-casing", ROUTE_SOURCE).withProperties(
         PropertyFactory.lineColor(if (dark) "#0F172A" else "#FFFFFF"),
         PropertyFactory.lineWidth(13f),
@@ -170,12 +208,19 @@ private fun addRouteLayers(style: Style, dark: Boolean) {
     // 路線畫在路名下面，路名才不會被蓋住
     val firstLabel = style.layers.firstOrNull { it is SymbolLayer }?.id
     if (firstLabel != null) {
+        style.addLayerBelow(cloud, firstLabel)
         style.addLayerBelow(casing, firstLabel)
         style.addLayerBelow(line, firstLabel)
     } else {
+        style.addLayer(cloud)
         style.addLayer(casing)
         style.addLayer(line)
     }
+}
+
+private fun pointsJson(points: List<LatLon>): String {
+    val coords = points.joinToString(",") { String.format(Locale.US, "[%.6f,%.6f]", it.longitude, it.latitude) }
+    return """{"type":"Feature","properties":{},"geometry":{"type":"MultiPoint","coordinates":[$coords]}}"""
 }
 
 private fun lineJson(points: List<LatLon>): String {

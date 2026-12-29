@@ -39,7 +39,9 @@ import com.charlie.weather.data.GpsSignal
 import com.charlie.weather.data.JourneyStore
 import com.charlie.weather.data.LatLon
 import com.charlie.weather.data.LocationProvider
+import com.charlie.weather.data.AheadItem
 import com.charlie.weather.data.NowWeather
+import com.charlie.weather.data.RideAhead
 import com.charlie.weather.data.RainNowcast
 import com.charlie.weather.data.ReportResult
 import com.charlie.weather.data.LiveRide
@@ -166,6 +168,10 @@ class RideService : Service() {
 
     /** 目前位置的天氣，畫面顯示用 */
     private var nowWeather: NowWeather? = null
+
+    /** 有路線時「沿路前方」清單與要畫雨的路段 */
+    private var aheadItems: List<AheadItem> = emptyList()
+    private var rainZones: List<List<LatLon>> = emptyList()
     private val journeys by lazy { JourneyStore(this) }
 
     private var tts: TextToSpeech? = null
@@ -256,6 +262,8 @@ class RideService : Service() {
         navNote = null
         offRouteFixes = 0
         lastBearing = null
+        aheadItems = emptyList()
+        rainZones = emptyList()
         route?.let { data -> planNav(LatLon(data.from.latitude, data.from.longitude), null, "規劃路線中…") }
         loops = scope.launch {
             launch { refreshLoop() }
@@ -689,6 +697,10 @@ class RideService : Service() {
         val status = RideTracker.status(data, progress, now)
         notify(ID_ONGOING, ongoing(status.title, status.text))
         nowWeather = routeWeather(data, progress.fraction, location, now)?.let { NowWeather(it.temperature, it.weatherCode, it.rainMm, it.wet) } ?: nowWeather
+        RideTracker.whole(data, progress.fraction, now).let { whole ->
+            aheadItems = RideAhead.items(whole, progress.fraction, routeCameras, now)
+            rainZones = RideAhead.rainZones(whole, progress.fraction)
+        }
         publish(status.title, status.text)
         sampleWeather(data, progress.fraction, location, now)
         val rain = status.rainAhead
@@ -758,6 +770,8 @@ class RideService : Service() {
             navPath = navRoute?.points,
             navNote = navNote,
             weather = nowWeather,
+            ahead = aheadItems.takeIf { route != null }.orEmpty(),
+            rainZones = rainZones.takeIf { route != null }.orEmpty(),
         )
     }
 
