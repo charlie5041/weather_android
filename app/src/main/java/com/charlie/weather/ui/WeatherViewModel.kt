@@ -7,6 +7,7 @@ import com.charlie.weather.data.fetchErrorMessage
 import com.charlie.weather.data.AddressGeocoder
 import com.charlie.weather.data.AddressResult
 import com.charlie.weather.data.City
+import com.charlie.weather.data.VoiceRoute
 import com.charlie.weather.data.AppSettings
 import com.charlie.weather.data.Commute
 import com.charlie.weather.data.CwaParser
@@ -216,6 +217,34 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
         return PlaceSearch.search(query, taiwanPlaces, limit = 5).map {
             AddressResult(area = it.name, address = it.county + it.township, latitude = it.latitude, longitude = it.longitude, approximate = true)
         }
+    }
+
+    /**
+     * 用說的查沿路天氣：把句子對應到起點、終點與交通方式。
+     * 地址搜尋只有一個結果就直接用；有好幾個或找不到時留下文字，讓沿路天氣頁打開搜尋讓人選。
+     * 聽不出地點時回傳 null。
+     */
+    suspend fun voiceRoute(heard: String): RouteRequest? {
+        val plan = VoiceRoute.resolve(heard, _cities.value, _favorites.value, _recentPlaces.value) ?: return null
+        suspend fun place(p: VoiceRoute.Place): Pair<City?, String?> = when (p) {
+            is VoiceRoute.Place.Known -> latest(p.city) to null
+            VoiceRoute.Place.Here -> _cities.value.firstOrNull { it.isCurrentLocation } to null
+            is VoiceRoute.Place.Search -> {
+                val found = runCatching { searchAddress(p.query) }.getOrDefault(emptyList())
+                if (found.size == 1) found[0].toRouteCity().also(::rememberPlace) to null else null to p.query
+            }
+        }
+        val (from, fromQuery) = place(plan.from)
+        val (to, toQuery) = place(plan.to)
+        return RouteRequest(
+            from = from,
+            to = to,
+            mode = plan.mode ?: lastRoute()?.mode ?: AppSettings(getApplication<Application>()).defaultTravelMode,
+            via = plan.via.map(::latest),
+            heard = heard,
+            fromQuery = fromQuery,
+            toQuery = toQuery,
+        )
     }
 
     /** 目前位置的地址（新增「住家」時可以直接使用） */
