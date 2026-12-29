@@ -48,6 +48,9 @@ import com.charlie.weather.data.RainNowcast
 import com.charlie.weather.data.ReportResult
 import com.charlie.weather.data.LiveRide
 import com.charlie.weather.data.NavGuide
+import com.charlie.weather.data.RouteSource
+import com.charlie.weather.data.RoutePath
+import com.charlie.weather.data.RouteMatch
 import com.charlie.weather.data.NavInstruction
 import com.charlie.weather.data.NavRoute
 import com.charlie.weather.data.Valhalla
@@ -66,6 +69,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -159,6 +163,8 @@ class RideService : Service() {
 
     /** 轉彎指示：Valhalla 規劃的導航路線、目前的指示、行進方向與偏離路線的次數 */
     private var navRoute: NavRoute? = null
+    private var weatherAlongJob: Job? = null
+    private var lastWeatherAlongAt = 0L
     private var navInstruction: NavInstruction? = null
     private var navNote: String? = null
     private var navJob: Job? = null
@@ -266,6 +272,8 @@ class RideService : Service() {
         startLocationUpdates()
         loops?.cancel()
         navRoute = null
+        weatherAlongJob?.cancel()
+        lastWeatherAlongAt = 0L
         navInstruction = null
         navNote = null
         offRouteFixes = 0
@@ -835,6 +843,7 @@ class RideService : Service() {
                 navRoute = planned
                 navNote = null
                 offRouteFixes = 0
+                weatherAlongNav(planned)
             } else {
                 navNote = if (navRoute == null) "無法取得轉彎指示，只提醒沿路天氣" else null
             }
@@ -842,6 +851,34 @@ class RideService : Service() {
             val here = lastLocation
             if (here != null) navigate(here) else navRoute?.let { navInstruction = NavGuide.instruction(it, it.points.first()) }
             _live.update { it?.copy(nav = navInstruction, navPath = navRoute?.points, navNote = navNote) }
+        }
+    }
+
+    /**
+     * 導航路線和查天氣時的路線不是同一條路時（例如 Google 走國道、Valhalla 走省道），沿導航路線重新查天氣，
+     * 雨區、沿路前方才會對上真正要走的路。最多每 [WEATHER_ALONG_MS] 一次，避免一直改道時用掉預報額度。
+     */
+    private fun weatherAlongNav(nav: NavRoute) {
+        val data = route ?: return
+        if (weatherAlongJob?.isActive == true) return
+        if (System.currentTimeMillis() - lastWeatherAlongAt < WEATHER_ALONG_MS) return
+        weatherAlongJob = scope.launch {
+            val differs = withContext(Dispatchers.Default) { RouteMatch.differs(data.path, nav) }
+            if (!differs) return@launch
+            lastWeatherAlongAt = System.currentTimeMillis()
+            val path = RoutePath(nav.points, nav.distanceKm, nav.durationMinutes, RouteSource.OSM)
+            val fresh = try {
+                withContext(Dispatchers.IO) { repository.weatherAlong(data, path) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            } ?: return@launch
+            val current = route ?: return@launch
+            if (current.to != data.to) return@launch
+            route = fresh.copy(nowcast = current.nowcast ?: fresh.nowcast, roadEvents = current.roadEvents)
+            routeCameras = fresh.cameras
+            update()
         }
     }
 
@@ -1155,6 +1192,8 @@ class RideService : Service() {
         /** 高度精度比這個差（公尺）時不算爬升 */
         private const val MAX_VERTICAL_ACCURACY_M = 15f
         private const val REFRESH_MS = 2 * 60_000L
+        /** 沿導航路線重查天氣最短間隔 */
+        private const val WEATHER_ALONG_MS = 10 * 60_000L
         private const val RADAR_MS = 10 * 60_000L
         private const val LOCATION_MS = 20_000L
         private const val LOCATION_M = 100f
