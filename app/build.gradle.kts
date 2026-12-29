@@ -25,6 +25,9 @@ android {
         targetSdk = 35
         versionCode = ciVersionCode
         versionName = "1.0.$ciVersionCode"
+        // 只包 64 位元 ARM 的原生程式庫（MapLibre 地圖每種處理器約 10～14 MB，四種全包讓 APK 從約 5 MB 變 55 MB）；
+        // 32 位元舊手機與 x86 模擬器因此無法安裝
+        ndk { abiFilters += "arm64-v8a" }
         // 環境部空品 API 金鑰（GitHub Secret MOENV_API_KEY）；沒有時改用 Open-Meteo 的空氣品質
         buildConfigField("String", "MOENV_API_KEY", "\"${System.getenv("MOENV_API_KEY").orEmpty().filterNot { it.isWhitespace() }}\"")
         // Google 金鑰（GitHub Secret GOOGLE_MAPS_API_KEY）：沿路天氣用 Google 地圖顯示路線，行車時間含路況；沒有時用 OpenStreetMap
