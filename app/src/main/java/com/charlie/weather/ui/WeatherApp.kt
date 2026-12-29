@@ -275,9 +275,11 @@ fun WeatherApp(
     val garageInfo = remember(garage, journeys) { garageSummary(garage, journeys) }
     var showGarage by rememberSaveable { mutableStateOf(false) }
     var dismissedParking by remember { mutableStateOf(AppSettings(context).dismissedParkingJourney) }
-    val parking = remember(journeys, cities, dismissedParking) {
-        val homes = cities.filter { it.label == Commute.HOME }.map { LatLon(it.latitude, it.longitude) }
-        Parking.spot(journeys, homes, dismissedParking)
+    val parkingHomes = remember(cities) { cities.filter { it.label == Commute.HOME }.map { LatLon(it.latitude, it.longitude) } }
+    val parking = remember(journeys, parkingHomes, dismissedParking) { Parking.spot(journeys, parkingHomes, dismissedParking) }
+    // 卡片是被使用者關掉的（不是太舊或在住家）：選單提供叫回來
+    val parkingHidden = remember(journeys, parkingHomes, parking) {
+        parking == null && Parking.spot(journeys, parkingHomes, null) != null
     }
     var parkingAddress by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(parking?.journeyId) {
@@ -439,6 +441,11 @@ fun WeatherApp(
                         onDismissParking = { spot ->
                             dismissedParking = spot.journeyId
                             AppSettings(context).dismissedParkingJourney = spot.journeyId
+                        },
+                        parkingHidden = parkingHidden,
+                        onShowParking = {
+                            dismissedParking = null
+                            AppSettings(context).dismissedParkingJourney = null
                         },
                     )
                 }

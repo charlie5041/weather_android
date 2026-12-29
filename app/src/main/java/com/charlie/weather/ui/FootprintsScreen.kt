@@ -224,6 +224,9 @@ fun FootprintsScreen(
     parkingAddress: String? = null,
     onNavigateParking: (ParkingSpot) -> Unit = {},
     onDismissParking: (ParkingSpot) -> Unit = {},
+    /** 停車位置卡被按 X 關掉了：選單出現「顯示停車位置」 */
+    parkingHidden: Boolean = false,
+    onShowParking: () -> Unit = {},
     today: LocalDate = LocalDate.now(),
     zone: ZoneId = ZoneId.systemDefault(),
 ) {
@@ -255,6 +258,15 @@ fun FootprintsScreen(
                                 onOpenDeleted()
                             },
                         )
+                        if (parkingHidden) {
+                            DropdownMenuItem(
+                                text = { Text("顯示停車位置", color = Palette.Ink) },
+                                onClick = {
+                                    menu = false
+                                    onShowParking()
+                                },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("匯入 GPX 檔", color = Palette.Ink) },
                             enabled = !importing,
