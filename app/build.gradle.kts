@@ -122,7 +122,8 @@ dependencies {
     // 路線降雨的地圖（有 Google 金鑰時）
     implementation("com.google.maps.android:maps-compose:6.4.1")
     // 騎乘中畫面的地圖（OpenStreetMap 向量圖磚）
-    implementation("org.maplibre.gl:android-sdk:13.8.1")
+    // 用 OpenGL 版：預設的 android-sdk 是 Vulkan 版，部分手機的 Vulkan 驅動會把地圖畫出小黑點、路名不見
+    implementation("org.maplibre.gl:android-sdk-opengl:13.8.1")
     // 暫停記錄時偵測開始移動（活動偵測）
     implementation("com.google.android.gms:play-services-location:21.3.0")
     implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
