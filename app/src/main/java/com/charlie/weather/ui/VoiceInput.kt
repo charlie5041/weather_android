@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognitionService
@@ -67,6 +68,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.charlie.weather.data.AppSettings
 import com.charlie.weather.ui.theme.Palette
 
 /** 麥克風圖示（core 圖示集沒有，照 Material 的 Mic 畫） */
@@ -87,15 +89,17 @@ val RouteVoiceExamples = listOf("從家到公司", "去日月潭", "公司回家
 
 private enum class VoiceState { Listening, Error, Unavailable, NoPermission }
 
-/** 一種辨識方式：哪個辨識服務（null＝系統預設）、語言、是否只用離線 */
-private data class VoiceAttempt(val service: ComponentName?, val language: String, val offline: Boolean)
+/** 一種辨識方式：手機上的離線辨識器，或某個辨識服務（null＝系統預設），加上語言 */
+private data class VoiceAttempt(val service: ComponentName?, val language: String, val onDevice: Boolean = false)
 
 /**
- * 依序嘗試的辨識方式。手機預設的辨識服務常是廠商自己的（不支援台灣華語），
- * 所以有 Google 的辨識服務就先用；離線語言包沒下載時「只用離線」會回報不支援語言，再改成可以上網。
+ * 依序嘗試的辨識方式：
+ * 1. 已在出門設定下載離線語音：用手機上的離線辨識器，不用網路
+ * 2. 系統預設的辨識服務，zh-TW（跟抱寶一樣，不要求離線；要求離線而沒有語言包會回報「語言不可用」）
+ * 3. Google 的辨識服務（預設是別家時）、語言改用 cmn-Hant-TW
  */
 private fun voiceAttempts(context: Context): List<VoiceAttempt> {
-    val services = runCatching {
+    val google = runCatching {
         context.packageManager.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0)
             .mapNotNull { it.serviceInfo }
             .filter { it.packageName.startsWith("com.google.") }
@@ -103,13 +107,15 @@ private fun voiceAttempts(context: Context): List<VoiceAttempt> {
             .sortedBy { if (it.packageName == "com.google.android.googlequicksearchbox") 0 else 1 }
             .map { ComponentName(it.packageName, it.name) }
     }.getOrDefault(emptyList())
-    return (services + listOf<ComponentName?>(null)).flatMap { service ->
-        listOf(
-            VoiceAttempt(service, "zh-TW", offline = true),
-            VoiceAttempt(service, "zh-TW", offline = false),
-            VoiceAttempt(service, "cmn-Hant-TW", offline = false),
-        )
-    }
+    val offline = AppSettings(context).offlineVoiceLanguage
+        ?.takeIf { OfflineVoice.supported(context) }
+        ?.let { listOf(VoiceAttempt(null, it, onDevice = true)) }
+        .orEmpty()
+    return offline +
+        VoiceAttempt(null, "zh-TW") +
+        google.map { VoiceAttempt(it, "zh-TW") } +
+        VoiceAttempt(null, "cmn-Hant-TW") +
+        google.map { VoiceAttempt(it, "cmn-Hant-TW") }
 }
 
 /**
@@ -174,7 +180,11 @@ fun VoiceSheet(
         partial = ""
         message = null
         val sr = runCatching {
-            if (current.service != null) SpeechRecognizer.createSpeechRecognizer(context, current.service) else SpeechRecognizer.createSpeechRecognizer(context)
+            when {
+                current.onDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+                current.service != null -> SpeechRecognizer.createSpeechRecognizer(context, current.service)
+                else -> SpeechRecognizer.createSpeechRecognizer(context)
+            }
         }.getOrNull()
         if (sr == null) {
             method++
@@ -226,7 +236,6 @@ fun VoiceSheet(
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, current.language)
             .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, current.offline)
             .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
         sr.startListening(intent)
@@ -315,7 +324,7 @@ fun VoiceSheet(
                 if (onType != null) SheetButton("改用打字", primary = true, modifier = Modifier.weight(1f), onClick = onType)
             }
             Text(
-                "手機有離線語音就在手機上辨識；不存錄音",
+                if (attempts.firstOrNull()?.onDevice == true) "用手機上的離線語音辨識；不存錄音" else "由系統語音服務辨識，需要網路；不存錄音",
                 color = Palette.Ink3,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,
