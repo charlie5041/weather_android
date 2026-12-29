@@ -138,6 +138,21 @@ data class RouteStop(
             else -> hour?.precipitationProbability ?: 0
         }
 
+    /** 經過時那 1 小時的雨量（mm），雷達優先；都沒有時為 null */
+    val rainMm: Double? get() = nowcastMm ?: hour?.precipitation
+
+    /** 真的是大雨（雨量或雷雨）；[rainLevel] 把雨量站測到的任何雨都算成 HEAVY，不能拿來說「大雨」 */
+    val heavyRain: Boolean
+        get() = wet && ((rainMm ?: 0.0) >= HEAVY_MM || (nowcastMm == null && (hour?.weatherCode ?: 0) in 95..99))
+
+    /** 比目前位置的雨（[hereMm]）明顯大：變成大雨，或多一倍而且多 2 mm 以上 */
+    fun heavierThan(hereMm: Double?): Boolean {
+        if (!wet) return false
+        val here = hereMm ?: 0.0
+        val mm = rainMm ?: 0.0
+        return (heavyRain && here < HEAVY_MM) || (mm >= here * 2 && mm >= here + 2)
+    }
+
     val rainLevel: RainLevel get() = when {
         rainingNow || (nowcastMm ?: 0.0) >= 10 -> RainLevel.HEAVY
         nowcastMm == null && ((hour?.precipitation ?: 0.0) >= 10 || (hour?.weatherCode ?: 0) in 95..99) -> RainLevel.HEAVY
@@ -145,6 +160,10 @@ data class RouteStop(
         hour == null && nowcastMm == null -> RainLevel.UNKNOWN
         probability >= 30 -> RainLevel.MAYBE
         else -> RainLevel.DRY
+    }
+
+    companion object {
+        const val HEAVY_MM = 10.0
     }
 }
 

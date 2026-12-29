@@ -87,4 +87,32 @@ class RideTest {
         val allDry = data.copy(weathers = points.map { dry })
         assertEquals("前方不太會下雨", RideTracker.status(allDry, RideTracker.progress(path, LatLon(25.01, 121.5)), now).title)
     }
+
+    @Test
+    fun whileRainingOnlyHeavierRainIsAnnounced() {
+        val points = RoutePlanner.sample(path)
+        val data = RouteData(home, work, TravelMode.SCOOTER, path, points, points.map { weather(80, 80, 80) })
+        val start = RideTracker.progress(path, LatLon(25.0, 121.5))
+        // 2026-12-29 實機：畫面說下雨中，通知卻說「約 13 分鐘後可能下雨」
+        val raining = RideTracker.status(data, start, now, rainingHere = true, hereMm = 3.6)
+        assertEquals("下雨中，沿路都有雨", raining.title)
+        assertNull(raining.rainAhead)
+
+        val stop = RouteStop(points[0], now, "中正區", null, rainingNow = true, nowcastMm = 4.4)
+        // 雨量站測到有雨不等於變大
+        assertFalse(stop.heavierThan(3.6))
+        assertFalse(stop.heavyRain)
+        assertTrue(stop.copy(nowcastMm = 8.0).heavierThan(3.6))
+        assertTrue(stop.copy(nowcastMm = 10.0).heavierThan(9.0))
+        assertFalse(stop.copy(nowcastMm = 12.0).heavierThan(11.0))
+    }
+
+    @Test
+    fun statusUsesTheSameNumbersAsTheScreen() {
+        val points = RoutePlanner.sample(path)
+        val data = RouteData(home, work, TravelMode.SCOOTER, path, points, points.map { weather(0, 0, 0) })
+        val nav = NavInstruction(TurnKind.RIGHT, 100.0, "右轉", null, null, null, 15_500.0, 29.0, 0.0)
+        val text = RideTracker.status(data, RideTracker.progress(path, LatLon(25.0, 121.5)), now, instruction = nav).text
+        assertEquals("還有 15.5 公里，約 07:29 抵達", text)
+    }
 }
