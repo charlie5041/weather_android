@@ -2,9 +2,13 @@ package com.charlie.weather.data
 
 import java.time.LocalDateTime
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /** 「沿路前方」清單的一項 */
 enum class AheadKind { CAMERA, RAIN, WET_ROAD, ARRIVE }
+
+/** 導航路線，和目前位置在路線上離起點幾公尺 */
+data class NavAlong(val route: NavRoute, val alongM: Double)
 
 data class AheadItem(
     val kind: AheadKind,
@@ -22,82 +26,147 @@ object RideAhead {
     /** 清單最多幾項（抵達一定在最後） */
     const val MAX_ITEMS = 4
 
-    /** [forecast] 是整條路線（沒篩掉已經過的點）的預報，取樣點順序要和 data.weathers 一致 */
+    /** 預報取樣點離導航路線超過這麼遠（公尺）就不換算到導航路線上，照原本的距離 */
+    private const val OFF_NAV_M = 3_000.0
+
+    /**
+     * [forecast] 是整條路線（沒篩掉已經過的點）的預報，取樣點順序要和 data.weathers 一致。
+     * 有 [nav]（導航路線與目前位置在上面的距離）時，距離和時間都改用導航路線算，和底部的抵達、剩餘公里一致。
+     * [rainingHere]：目前位置正在下雨，清單改說前方哪裡雨會停或變大，不說「開始下雨」。
+     */
     fun items(
         forecast: RouteForecast,
         fraction: Double,
         cameras: List<RouteCamera>,
         now: LocalDateTime,
+        nav: NavAlong? = null,
+        rainingHere: Boolean = false,
     ): List<AheadItem> {
         val data = forecast.data
         val here = data.path.distanceKm * fraction
-        val remaining = (data.path.distanceKm - here).coerceAtLeast(0.0)
+        val remaining = nav?.let { ((it.route.lengthM - it.alongM) / 1000).coerceAtLeast(0.0) }
+            ?: (data.path.distanceKm - here).coerceAtLeast(0.0)
+        // 某個位置離目前位置幾公里：有導航路線就投影上去算
+        fun kmTo(position: LatLon, routeKm: Double): Double {
+            if (nav == null || nav.route.points.size < 2) return (routeKm - here).coerceAtLeast(0.0)
+            val at = NavGuide.locate(nav.route, position)
+            if (at.offRouteM > OFF_NAV_M) return (routeKm - here).coerceAtLeast(0.0)
+            return ((at.alongM - nav.alongM) / 1000).coerceAtLeast(0.0)
+        }
+        fun etaOf(stop: RouteStop, km: Double): LocalDateTime {
+            val route = nav?.route ?: return stop.eta
+            if (route.lengthM <= 0) return stop.eta
+            return now.plusSeconds((route.durationMinutes * 60 * (km * 1000 / route.lengthM)).toLong())
+        }
+        fun clock(t: LocalDateTime) = "約 %02d:%02d".format(Locale.US, t.hour, t.minute)
         val list = mutableListOf<AheadItem>()
         val ahead = forecast.stops.withIndex().filter { it.value.point.fraction >= fraction - 1e-9 }
         cameras.filter { it.distanceKm >= here - 0.02 }.sortedBy { it.distanceKm }.take(2).forEach { c ->
             list += AheadItem(
                 AheadKind.CAMERA,
-                (c.distanceKm - here).coerceAtLeast(0.0),
+                kmTo(c.camera.position, c.distanceKm),
                 "測速照相",
                 c.camera.limit?.let { "速限 $it" },
             )
         }
-        ahead.firstOrNull { it.value.wet }?.value?.let { stop ->
-            val heavy = stop.rainLevel == RainLevel.HEAVY
-            val km = (stop.point.distanceKm - here).coerceAtLeast(0.0)
-            list += AheadItem(
-                AheadKind.RAIN,
-                km,
-                when {
-                    km < 0.1 -> if (heavy) "正在下大雨" else "正在下雨"
-                    heavy -> "開始下大雨"
-                    else -> "開始下雨"
-                },
-                listOfNotNull(stop.place, "約 %02d:%02d".format(Locale.US, stop.eta.hour, stop.eta.minute)).joinToString(" · "),
-            )
+        if (rainingHere) {
+            // 已經在下雨：說前方雨會變大的地方，沒有的話說雨停的地方
+            val heavy = ahead.firstOrNull { it.value.wet && it.value.rainLevel == RainLevel.HEAVY }?.value
+            val dry = ahead.firstOrNull { !it.value.wet }?.value
+            val stop = heavy ?: dry
+            if (stop != null) {
+                val km = kmTo(stop.point.position, stop.point.distanceKm)
+                list += AheadItem(
+                    AheadKind.RAIN,
+                    km,
+                    if (stop === heavy) "雨變大" else "雨停",
+                    listOfNotNull(stop.place, clock(etaOf(stop, km))).joinToString(" · "),
+                )
+            }
+        } else {
+            ahead.firstOrNull { it.value.wet }?.value?.let { stop ->
+                val heavy = stop.rainLevel == RainLevel.HEAVY
+                val km = kmTo(stop.point.position, stop.point.distanceKm)
+                list += AheadItem(
+                    AheadKind.RAIN,
+                    km,
+                    when {
+                        km < 0.1 -> if (heavy) "正在下大雨" else "正在下雨"
+                        heavy -> "開始下大雨"
+                        else -> "開始下雨"
+                    },
+                    listOfNotNull(stop.place, clock(etaOf(stop, km))).joinToString(" · "),
+                )
+            }
         }
-        // 路面濕滑：還沒在下雨、但剛下過雨的第一個點（只提醒機車與腳踏車）
-        if (data.mode == TravelMode.SCOOTER || data.mode == TravelMode.BIKE) {
+        // 路面濕滑：還沒在下雨、但剛下過雨的第一個點（只提醒機車與腳踏車；正在下雨時不必再提醒）
+        if (!rainingHere && (data.mode == TravelMode.SCOOTER || data.mode == TravelMode.BIKE)) {
             ahead.firstOrNull { (i, stop) -> !stop.wet && RideComfort.recentRainMm(data.weathers.getOrNull(i), stop.eta, now) != null }
                 ?.value?.let { stop ->
                     list += AheadItem(
                         AheadKind.WET_ROAD,
-                        (stop.point.distanceKm - here).coerceAtLeast(0.0),
+                        kmTo(stop.point.position, stop.point.distanceKm),
                         "路面濕滑",
                         listOfNotNull(stop.place, "剛下過雨").joinToString(" · "),
                     )
                 }
         }
-        val arrival = now.plusSeconds((data.path.durationMinutes * 60 * (1 - fraction)).toLong())
+        val arrival = nav?.let { now.plusSeconds((it.route.durationMinutes * 60 * (remaining * 1000 / it.route.lengthM.coerceAtLeast(1.0))).toLong()) }
+            ?: now.plusSeconds((data.path.durationMinutes * 60 * (1 - fraction)).toLong())
         val others = list.filter { it.km < remaining }.sortedBy { it.km }.take(MAX_ITEMS - 1)
         return others + AheadItem(
             AheadKind.ARRIVE,
             remaining,
             "抵達${data.to.displayName}",
-            "約 %02d:%02d".format(Locale.US, arrival.hour, arrival.minute),
+            clock(arrival),
         )
     }
 
-    /** 地圖上要畫雨的路段：連續會下雨的取樣點（只有一點時也算一段） */
-    fun rainZones(forecast: RouteForecast, fraction: Double): List<List<LatLon>> {
-        val zones = mutableListOf<List<LatLon>>()
-        var current = mutableListOf<LatLon>()
-        forecast.stops.filter { it.point.fraction >= fraction - 1e-9 }.forEach { stop ->
+    /** 地圖上畫雨雲的點：還沒經過、預報會下雨的取樣點 */
+    fun rainSpots(forecast: RouteForecast, fraction: Double): List<LatLon> =
+        forecast.stops.filter { it.point.fraction >= fraction - 1e-9 && it.wet }.map { it.point.position }
+
+    /**
+     * 地圖上沿路線畫的雨帶：連續會下雨的取樣點，換成導航路線上那一段（前後各多畫半個取樣間距），
+     * 拉遠地圖也看得出整條路哪裡會下雨。沒有導航路線時直接連取樣點。
+     */
+    fun rainLines(forecast: RouteForecast, fraction: Double, nav: NavRoute?): List<List<LatLon>> {
+        val stops = forecast.stops.filter { it.point.fraction >= fraction - 1e-9 }
+        val zones = mutableListOf<List<RouteStop>>()
+        var current = mutableListOf<RouteStop>()
+        stops.forEach { stop ->
             if (stop.wet) {
-                current += stop.point.position
+                current += stop
             } else if (current.isNotEmpty()) {
                 zones += current
                 current = mutableListOf()
             }
         }
         if (current.isNotEmpty()) zones += current
-        return zones
+        val spacingKm = if (forecast.stops.size >= 2) forecast.data.path.distanceKm / (forecast.stops.size - 1) else 2.0
+        val padM = (spacingKm * 1000 / 2).coerceIn(300.0, 5_000.0)
+        if (nav == null || nav.points.size < 2) {
+            return zones.map { zone -> zone.map { it.point.position }.let { if (it.size == 1) listOf(it[0], it[0]) else it } }
+        }
+        val cum = nav.cumulativeM
+        return zones.mapNotNull { zone ->
+            val first = NavGuide.locate(nav, zone.first().point.position)
+            val last = NavGuide.locate(nav, zone.last().point.position)
+            if (first.offRouteM > OFF_NAV_M && last.offRouteM > OFF_NAV_M) return@mapNotNull null
+            val from = (minOf(first.alongM, last.alongM) - padM).coerceAtLeast(0.0)
+            val to = (maxOf(first.alongM, last.alongM) + padM).coerceAtMost(nav.lengthM)
+            nav.points.filterIndexed { i, _ -> cum[i] in from..to }.takeIf { it.size >= 2 }
+        }
     }
 
     /** 清單上的距離：1 公里內用公尺（取到 10 公尺），以上用公里 */
-    fun distanceLabel(km: Double): String = when {
-        km < 0.05 -> "現在"
-        km < 1.0 -> "${((km * 1000) / 10).toInt() * 10} 公尺"
-        else -> "%.1f 公里".format(Locale.US, km)
+    fun distanceLabel(km: Double): String = distanceParts(km).let { (n, unit) -> if (unit.isEmpty()) n else "$n $unit" }
+
+    /** 數字和單位分開，清單上單位放在數字下面才不會擠掉；100 公里以上不留小數 */
+    fun distanceParts(km: Double): Pair<String, String> = when {
+        km < 0.05 -> "現在" to ""
+        km < 1.0 -> "${((km * 1000) / 10).toInt() * 10}" to "公尺"
+        km < 100 -> "%.1f".format(Locale.US, km) to "公里"
+        else -> "${km.roundToInt()}" to "公里"
     }
 }

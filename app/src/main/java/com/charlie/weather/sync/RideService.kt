@@ -41,6 +41,7 @@ import com.charlie.weather.data.LatLon
 import com.charlie.weather.data.LocationProvider
 import com.charlie.weather.data.AheadItem
 import com.charlie.weather.data.NowWeather
+import com.charlie.weather.data.NavAlong
 import com.charlie.weather.data.RideAhead
 import com.charlie.weather.data.TrafficArea
 import com.charlie.weather.data.TrafficSegment
@@ -177,7 +178,8 @@ class RideService : Service() {
 
     /** 有路線時「沿路前方」清單與要畫雨的路段 */
     private var aheadItems: List<AheadItem> = emptyList()
-    private var rainZones: List<List<LatLon>> = emptyList()
+    private var rainSpots: List<LatLon> = emptyList()
+    private var rainLines: List<List<LatLon>> = emptyList()
     /** 地圖上的即時路況 */
     private var traffic: List<TrafficSegment> = emptyList()
     private val journeys by lazy { JourneyStore(this) }
@@ -271,13 +273,15 @@ class RideService : Service() {
         offRouteFixes = 0
         lastBearing = null
         aheadItems = emptyList()
-        rainZones = emptyList()
+        rainSpots = emptyList()
+        rainLines = emptyList()
         leftDestination = false
         route?.let { data -> planNav(LatLon(data.from.latitude, data.from.longitude), null, "規劃路線中…") }
         traffic = emptyList()
         loops = scope.launch {
             launch { trafficLoop() }
             launch { refreshLoop() }
+            launch { driveWeatherLoop() }
             launch { cameraLoop() }
         }
         return START_NOT_STICKY
@@ -336,10 +340,6 @@ class RideService : Service() {
     }
 
     /**
-     * 騎乘中：沒有新位置時也每 2 分鐘重算（時間在走），每 10 分鐘更新雷達短時預報。
-     * 行車提醒：更新常駐通知，停留太久就結束。
-     */
-    /**
      * 即時路況每 2 分鐘更新：有導航路線時查路線經過的範圍，只留路線旁車多或壅塞的路段（路線本身是藍色）；
      * 沒有路線時查目前位置附近約 2 公里，順暢的也畫。
      */
@@ -352,15 +352,21 @@ class RideService : Service() {
                 here != null -> TrafficArea.around(listOf(here), TRAFFIC_NEAR_KM)
                 else -> null
             }
+            // 還沒定位，或有目的地但導航路線還沒規劃好：過幾秒再試，不要等滿 2 分鐘
+            val waiting = box == null || (route != null && path == null && navJob?.isActive == true)
             if (box != null && !paused) {
                 val found = runCatching { repository.traffic(box[0], box[1], box[2], box[3]) }.getOrDefault(emptyList())
                 traffic = withContext(Dispatchers.Default) { if (path != null && path.size >= 2) TrafficArea.alongRoute(found, path) else found }
                 _live.update { it?.copy(traffic = traffic) }
             }
-            delay(TRAFFIC_MS)
+            delay(if (waiting) SOON_MS else TRAFFIC_MS)
         }
     }
 
+    /**
+     * 騎乘中：沒有新位置時也每 2 分鐘重算（時間在走），每 10 分鐘更新雷達短時預報。
+     * 行車提醒：更新常駐通知，停留太久就結束。
+     */
     private suspend fun refreshLoop() {
         var lastRadar = 0L
         while (scope.isActive) {
@@ -372,7 +378,6 @@ class RideService : Service() {
                 driveRadar = withContext(Dispatchers.IO) { repository.nowcast() } ?: driveRadar
                 lastRadar = System.currentTimeMillis()
             }
-            if (route == null && !paused) sampleDriveWeather()
             // 暫停中不定位，也不自動結束；能自動繼續時，停下來改成自動暫停而不是結束
             val still = System.currentTimeMillis() - movedAt
             if (route == null && !paused && canAutoResume() && still >= AutoPause.ms(settings.autoPauseMinutes, recordOnly)) {
@@ -742,8 +747,16 @@ class RideService : Service() {
         notify(ID_ONGOING, ongoing(status.title, status.text))
         nowWeather = routeWeather(data, progress.fraction, location, now)?.let { NowWeather(it.temperature, it.weatherCode, it.rainMm, it.wet) } ?: nowWeather
         RideTracker.whole(data, progress.fraction, now).let { whole ->
-            aheadItems = RideAhead.items(whole, progress.fraction, routeCameras, now)
-            rainZones = RideAhead.rainZones(whole, progress.fraction)
+            // 距離與時間用導航路線算，和底部的抵達一致（天氣的路線和導航路線不一定是同一條）
+            val nav = navRoute
+            val along = nav?.let { r -> navInstruction?.let { (r.lengthM - it.remainingM).coerceAtLeast(0.0) } ?: NavGuide.locate(r, LatLon(location.latitude, location.longitude)).alongM }
+            aheadItems = RideAhead.items(
+                whole, progress.fraction, routeCameras, now,
+                nav = nav?.let { NavAlong(it, along ?: 0.0) },
+                rainingHere = nowWeather?.wet == true,
+            )
+            rainSpots = RideAhead.rainSpots(whole, progress.fraction)
+            rainLines = RideAhead.rainLines(whole, progress.fraction, nav)
         }
         publish(status.title, status.text)
         sampleWeather(data, progress.fraction, location, now)
@@ -815,7 +828,8 @@ class RideService : Service() {
             navNote = navNote,
             weather = nowWeather,
             ahead = aheadItems.takeIf { route != null }.orEmpty(),
-            rainZones = rainZones.takeIf { route != null }.orEmpty(),
+            rainSpots = rainSpots.takeIf { route != null }.orEmpty(),
+            rainLines = rainLines.takeIf { route != null }.orEmpty(),
             traffic = traffic,
         )
     }
@@ -882,6 +896,17 @@ class RideService : Service() {
             wet = wet,
             place = stop.place,
         )
+    }
+
+    /** 沒有路線時的目前天氣：還沒取得（剛開始沒有定位、雷達還沒下載好）就幾秒後再試，有了之後每 2 分鐘更新 */
+    private suspend fun driveWeatherLoop() {
+        var tries = 0
+        while (scope.isActive) {
+            if (route == null && !paused) sampleDriveWeather()
+            // 一直拿不到（沒有快取的預報、雷達也沒有）就不要一直試，回到每 2 分鐘
+            val soon = route == null && nowWeather == null && tries++ < SOON_TRIES
+            delay(if (soon) SOON_MS else REFRESH_MS)
+        }
     }
 
     /**
@@ -1155,6 +1180,9 @@ class RideService : Service() {
         /** 高度精度比這個差（公尺）時不算爬升 */
         private const val MAX_VERTICAL_ACCURACY_M = 15f
         private const val REFRESH_MS = 2 * 60_000L
+        /** 天氣、路況還沒有東西可查（沒定位、路線還沒規劃好）時，多久後再試 */
+        private const val SOON_MS = 10_000L
+        private const val SOON_TRIES = 18
         private const val RADAR_MS = 10 * 60_000L
         private const val LOCATION_MS = 20_000L
         private const val LOCATION_M = 100f

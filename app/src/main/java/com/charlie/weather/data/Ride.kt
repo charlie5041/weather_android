@@ -69,8 +69,10 @@ data class LiveRide(
     val weather: NowWeather? = null,
     /** 有路線時「沿路前方」清單（依距離排序，抵達在最後） */
     val ahead: List<AheadItem> = emptyList(),
-    /** 地圖上要畫雨的路段（還沒經過、預報會下雨的取樣點） */
-    val rainZones: List<List<LatLon>> = emptyList(),
+    /** 地圖上畫雨雲的點（還沒經過、預報會下雨的取樣點） */
+    val rainSpots: List<LatLon> = emptyList(),
+    /** 地圖上沿路線畫的雨帶（導航路線上預報會下雨的那幾段） */
+    val rainLines: List<List<LatLon>> = emptyList(),
     /** 地圖上的即時路況（有路線時只放靠近路線、車多或壅塞的路段） */
     val traffic: List<TrafficSegment> = emptyList(),
 ) {
