@@ -205,7 +205,7 @@ class RideHarness {
                     if (live.navPath != null && live.traffic.isNotEmpty()) routeTrafficStates.incrementAndGet()
                     if (live.navPath != null && live.traffic.any { it.level == com.charlie.weather.data.TrafficLevel.FREE }) {
                         if (areaTraffic.incrementAndGet() <= 5) {
-                            shots.note("AREA_TRAFFIC path=${live.navPath.size} 路況=${live.traffic.groupingBy { it.level }.eachCount()}")
+                            shots.note("AREA_TRAFFIC path=${live.navPath?.size} 路況=${live.traffic.groupingBy { it.level }.eachCount()}")
                         }
                     }
                 }
