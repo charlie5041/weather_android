@@ -309,7 +309,7 @@ fun SettingsScreen(
                     settings.recordJourneys = it
                 }
                 HorizontalDivider(color = Palette.Divider)
-                ToggleRow("語音播報", "騎乘中與行車提醒時，用語音念出測速照相與前方降雨", voiceAlerts) {
+                ToggleRow("語音播報", "導航與直接出發時，用語音念出轉彎、測速照相與前方降雨；導航畫面的喇叭按鈕也能開關", voiceAlerts) {
                     voiceAlerts = it
                     settings.voiceAlerts = it
                 }
