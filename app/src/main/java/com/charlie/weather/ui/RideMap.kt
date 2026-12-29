@@ -1,5 +1,6 @@
 package com.charlie.weather.ui
 
+import android.graphics.Bitmap
 import android.view.Gravity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -18,12 +19,16 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.charlie.weather.data.LatLon
+import com.charlie.weather.data.RainNowcast
 import com.charlie.weather.data.TrafficSegment
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
+import org.maplibre.android.geometry.LatLngQuad
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
@@ -33,9 +38,13 @@ import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.android.style.sources.ImageSource
 import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.roundToInt
 
 /**
  * 騎乘畫面的地圖：OpenFreeMap 的 OpenStreetMap 向量圖磚（免金鑰、不限量，要標示來源），
@@ -67,6 +76,10 @@ fun RideMap(
     rainLines: List<List<LatLon>> = emptyList(),
     /** 即時路況：綠＝順暢、琥珀＝車多、紅＝壅塞；畫在路線上面，有路線時服務只給車多或壅塞的路段 */
     traffic: List<TrafficSegment> = emptyList(),
+    /** 雷達雨量（未來 1 小時）：半透明色塊，拉遠看得到附近哪裡有雨；貼近時變淡，不蓋住路 */
+    radar: RainNowcast? = null,
+    /** 地圖標示（MapLibre、資料來源）再往上移多少，避開底部多出來的說明 */
+    attributionLiftPx: Int = 0,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -120,9 +133,30 @@ fun RideMap(
             addRouteLayers(loaded, dark)
             style = loaded
         }
+    }
+
+    LaunchedEffect(map, bottomInsetPx, attributionLiftPx) {
+        val m = map ?: return@LaunchedEffect
         val margin = (12 * density.density).toInt()
-        m.uiSettings.setLogoMargins(margin, 0, 0, bottomInsetPx + margin)
-        m.uiSettings.setAttributionMargins(margin + (92 * density.density).toInt(), 0, 0, bottomInsetPx + margin)
+        val bottom = bottomInsetPx + attributionLiftPx + margin
+        m.uiSettings.setLogoMargins(margin, 0, 0, bottom)
+        m.uiSettings.setAttributionMargins(margin + (92 * density.density).toInt(), 0, 0, bottom)
+    }
+
+    // 雷達範圍：有路線時是整條路線，沒有時是附近；位置取到 0.05 度（約 5 公里），不用每次定位都重畫
+    val radarArea = if (route.orEmpty().size >= 2) route.orEmpty() else position?.let { p ->
+        remember((p.latitude * 20).roundToInt(), (p.longitude * 20).roundToInt()) { nearbyBox(p, RADAR_KM) }
+    }.orEmpty()
+    LaunchedEffect(style, radar, radarArea) {
+        val s = style ?: return@LaunchedEffect
+        val source = s.getSource(RADAR_SOURCE) as? ImageSource ?: return@LaunchedEffect
+        val raster = withContext(Dispatchers.Default) { radar?.let { nowcastRaster(it, radarArea) } }
+        if (raster == null) {
+            source.setImage(emptyBitmap())
+        } else {
+            source.setCoordinates(quad(raster.south, raster.west, raster.north, raster.east))
+            source.setImage(raster.toBitmap())
+        }
     }
 
     LaunchedEffect(style, route) {
@@ -191,6 +225,12 @@ fun RideMap(
             m.easeCamera(CameraUpdateFactory.newLatLngBounds(bounds, 0.0, 0.0, side, topInsetPx, side, bottomInsetPx), 800)
             return@LaunchedEffect
         }
+        if (overview && position != null) {
+            val bounds = LatLngBounds.Builder().includes(nearbyBox(position, OVERVIEW_KM).map { LatLng(it.latitude, it.longitude) }).build()
+            val side = (12 * density.density).toInt()
+            m.easeCamera(CameraUpdateFactory.newLatLngBounds(bounds, 0.0, 0.0, side, topInsetPx, side, bottomInsetPx), 800)
+            return@LaunchedEffect
+        }
         val target = position ?: path.firstOrNull() ?: TAIWAN
         val height = mapView.height.takeIf { it > 0 } ?: return@LaunchedEffect
         // 讓目前位置落在 puckFraction 的高度：上方留出 (2f - 1) × 高度 的邊距
@@ -213,6 +253,23 @@ private const val ROUTE_SOURCE = "ride-route"
 private const val RAIN_SOURCE = "ride-rain"
 private const val RAIN_LINE_SOURCE = "ride-rain-line"
 private const val ME_SOURCE = "ride-me"
+private const val RADAR_SOURCE = "ride-radar"
+/** 沒有路線時雷達畫到多遠、「看雨區」拉遠到多遠（公里） */
+private const val RADAR_KM = 30.0
+private const val OVERVIEW_KM = 12.0
+
+/** 以 [center] 為中心、往四邊各 [km] 公里的外框（西南、東北兩個角） */
+private fun nearbyBox(center: LatLon, km: Double): List<LatLon> {
+    val lat = km / 110.57
+    val lon = km / (111.32 * cos(Math.toRadians(center.latitude)))
+    return listOf(LatLon(center.latitude - lat, center.longitude - lon), LatLon(center.latitude + lat, center.longitude + lon))
+}
+
+private fun quad(south: Double, west: Double, north: Double, east: Double) =
+    LatLngQuad(LatLng(north, west), LatLng(north, east), LatLng(south, east), LatLng(south, west))
+
+private fun emptyBitmap(): Bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+
 /** 畫雨絲的點最多幾個（太多會卡） */
 private const val MAX_RAIN_SPOTS = 12
 
@@ -305,7 +362,14 @@ private fun addRouteLayers(style: Style, dark: Boolean) {
         PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
     )
     // 路線與路況接在最上面那個道路圖層的上面，路名的下面（見 routeAnchor）
-    val ours = listOf(cloud, rainBand, casing, line, traffic)
+    style.addSource(ImageSource(RADAR_SOURCE, quad(23.0, 121.0, 23.1, 121.1), emptyBitmap()))
+    val radar = RasterLayer("ride-radar", RADAR_SOURCE).withProperties(
+        PropertyFactory.rasterOpacity(
+            Expression.interpolate(Expression.linear(), Expression.zoom(), Expression.stop(12, 0.9f), Expression.stop(15, 0.3f)),
+        ),
+        PropertyFactory.rasterFadeDuration(0f),
+    )
+    val ours = listOf(radar, cloud, rainBand, casing, line, traffic)
     var below = routeAnchor(style.layers.map { it.id to (it is SymbolLayer) })
     ours.forEach { layer ->
         below?.let { style.addLayerAbove(layer, it) } ?: style.addLayer(layer)

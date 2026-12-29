@@ -477,10 +477,10 @@ class JourneyStore(context: Context) {
         val segments = runCatching { Track.parseSegments(recording.readLines()) }.getOrDefault(emptyList())
         val saved = runCatching { Track.decodeWeatherLines(recordingWeather.readLines()) }.getOrDefault(emptyList())
         val weather = Track.mergeWeather(memoryWeather, saved)
-        recordingWeather.delete()
         val id = segments.firstOrNull()?.firstOrNull()?.time?.toString() ?: System.currentTimeMillis().toString()
         val built = Track.build(id, segments)
         if (built == null) {
+            recordingWeather.delete()
             recording.delete()
             return null
         }
@@ -493,6 +493,8 @@ class JourneyStore(context: Context) {
             climbM = climbM,
         )
         File(dir, "$id.json").writeText(Track.toJson(journey).toString())
+        // 存好才刪：途中程序被結束時，下次補存還有天氣
+        recordingWeather.delete()
         if (!recording.renameTo(File(dir, "$id.csv"))) recording.delete()
         _changed.value++
         return journey

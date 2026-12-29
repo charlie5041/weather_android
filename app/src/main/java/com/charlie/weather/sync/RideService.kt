@@ -42,6 +42,8 @@ import com.charlie.weather.data.LocationProvider
 import com.charlie.weather.data.AheadItem
 import com.charlie.weather.data.NowWeather
 import com.charlie.weather.data.NavAlong
+import com.charlie.weather.data.NearbyRain
+import com.charlie.weather.data.RadarNearby
 import com.charlie.weather.data.RideAhead
 import com.charlie.weather.data.TrafficArea
 import com.charlie.weather.data.TrafficResult
@@ -376,7 +378,7 @@ class RideService : Service() {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    TrafficResult(emptyList(), "路況查詢失敗：${e.javaClass.simpleName}")
+                    TrafficResult(emptyList(), "查詢失敗：${e.javaClass.simpleName}")
                 }
                 traffic = withContext(Dispatchers.Default) {
                     if (path != null && path.size >= 2) TrafficArea.alongRoute(found.segments, path) else found.segments
@@ -384,6 +386,7 @@ class RideService : Service() {
                 // 有路線時只畫車多、壅塞：查到路況但路線上都順暢就不必說原因
                 trafficNote = found.note
                 _live.update { it?.copy(traffic = traffic, trafficNote = trafficNote) }
+                if (found.keyRejected) return
             }
             delay(if (waiting) SOON_MS else TRAFFIC_MS)
         }
@@ -825,6 +828,19 @@ class RideService : Service() {
         return if (minutes >= 60) "%d 小時 %02d 分".format(Locale.US, minutes / 60, minutes % 60) else "$minutes 分鐘"
     }
 
+    /** 現在仍有效的雷達雨量 */
+    private fun currentRadar(): RainNowcast? {
+        val now = LocalDateTime.now()
+        return (route?.let { it.nowcast } ?: driveRadar.takeIf { route == null })?.takeIf { it.covers(now, now) }
+    }
+
+    /** 沒有路線時，附近哪裡有雨 */
+    private fun nearbyRain(): NearbyRain? {
+        val here = lastLocation ?: return null
+        if (route != null || paused) return null
+        return currentRadar()?.let { RadarNearby.of(it, LatLon(here.latitude, here.longitude)) }
+    }
+
     /** 更新 App 內的進行中橫條與騎乘中畫面 */
     private fun publish(title: String, text: String) {
         val now = System.currentTimeMillis()
@@ -858,6 +874,8 @@ class RideService : Service() {
             rainLines = rainLines.takeIf { route != null }.orEmpty(),
             traffic = traffic,
             trafficNote = trafficNote,
+            radar = currentRadar(),
+            nearbyRain = nearbyRain(),
         )
     }
 
@@ -962,7 +980,7 @@ class RideService : Service() {
         while (scope.isActive) {
             if (route == null && !paused) sampleDriveWeather()
             // 一直拿不到（沒有快取的預報、雷達也沒有）就不要一直試，回到每 2 分鐘
-            val soon = route == null && nowWeather == null && tries++ < SOON_TRIES
+            val soon = route == null && (nowWeather == null || driveRadar == null) && tries++ < SOON_TRIES
             delay(if (soon) SOON_MS else REFRESH_MS)
         }
     }
@@ -987,7 +1005,7 @@ class RideService : Service() {
                     rainMm = mmNow ?: cachedHour?.precipitation,
                     wet = if (mmNow != null) mmNow >= RainNowcast.WET_MM else cachedHour?.let(Commute::isWet) == true,
                 )
-                _live.update { it?.copy(weather = nowWeather) }
+                _live.update { it?.copy(weather = nowWeather, radar = currentRadar(), nearbyRain = nearbyRain()) }
             }
         }
         if (!recording) return
@@ -1162,6 +1180,22 @@ class RideService : Service() {
         _live.value = null
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    /**
+     * 從「最近使用」把 App 滑掉：有目的地的導航跟著結束（足跡照常存檔）；
+     * 直接出發與記錄足跡是刻意讓它在背景繼續的，通知上可以暫停或結束。
+     * 按 Home、關螢幕、收起畫面不會走到這裡。
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (route == null) return
+        // 系統可能馬上結束程序：先把還沒寫入的點寫進檔案，存檔來不及做完時下次開 App 會補存
+        if (recording) {
+            journeys.append(pendingPoints.toList())
+            pendingPoints.clear()
+        }
+        stopRide()
     }
 
     override fun onDestroy() {

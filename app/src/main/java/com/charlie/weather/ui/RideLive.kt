@@ -226,6 +226,11 @@ fun RideScreen(
     val puckFraction = 0.66f
     var rainScreen by remember { mutableStateOf(emptyList<Offset>()) }
     LaunchedEffect(live.rainSpots.isEmpty()) { if (live.rainSpots.isEmpty()) rainScreen = emptyList() }
+    // 看雨區：拉遠到附近（有路線時是整條路線），再按一次回來；有雷達資料才有
+    val onRainView: (() -> Unit)? = if (live.radar == null || live.position == null) null else ({
+        overview = free || !overview
+        free = false
+    })
     Box(Modifier.fillMaxSize().background(colors.mapPlaceholder)) {
         if (showMap) {
             RideMap(
@@ -244,6 +249,8 @@ fun RideScreen(
                 rainLines = live.rainLines,
                 onRainScreen = { rainScreen = it },
                 traffic = live.traffic,
+                radar = live.radar,
+                attributionLiftPx = with(density) { (if (live.trafficNote != null) 40.dp else 0.dp).roundToPx() + (if (live.radar != null && (overview || free)) 40.dp else 0.dp).roundToPx() },
             )
         }
         if (live.position != null && !overview && !free) {
@@ -278,7 +285,7 @@ fun RideScreen(
                     }
                     live.weather?.let {
                         Spacer(Modifier.width(10.dp))
-                        WeatherChip(it, night, colors)
+                        WeatherChip(it, night, colors, onRainView)
                     }
                 }
             } else {
@@ -286,10 +293,11 @@ fun RideScreen(
                     if (live.ahead.isNotEmpty()) {
                         AheadList(RideAhead.withNavArrival(live.ahead, live.nav, java.time.LocalDateTime.now()), colors, Modifier.weight(1f))
                     } else {
+                        val rain = live.nearbyRain
                         AheadCard(
-                            label = if (live.routeName != null) "沿路前方" else liveLabel(live),
-                            title = live.title,
-                            detail = live.navNote?.let { "$it\n${live.detail}" } ?: live.detail,
+                            label = if (live.routeName != null) "沿路前方" else if (rain != null) "${liveLabel(live)}中 · 附近的雨" else liveLabel(live),
+                            title = rain?.title ?: live.title,
+                            detail = rain?.detail ?: live.navNote?.let { "$it\n${live.detail}" } ?: live.detail,
                             colors = colors,
                             modifier = Modifier.weight(1f),
                         )
@@ -297,7 +305,7 @@ fun RideScreen(
                     Spacer(Modifier.width(10.dp))
                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         SpeedChip(live.speedKmh(now), colors)
-                        live.weather?.let { WeatherChip(it, night, colors) }
+                        live.weather?.let { WeatherChip(it, night, colors, onRainView) }
                     }
                 }
                 live.camera?.let { CameraStrip(it, Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))) }
@@ -308,6 +316,7 @@ fun RideScreen(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (live.radar != null && (overview || free)) RadarLegend(colors)
             live.trafficNote?.let { TrafficNote(it, colors) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 live.gps(now)?.let { GpsChip(it, colors) }
@@ -329,10 +338,11 @@ fun RideScreen(
                 onToggle = { expanded = !expanded },
                 onPause = if (live.startedAt != null) (if (live.paused) onResume else onPause) else null,
                 onStop = onStop,
-                onOverview = if ((live.navPath?.size ?: 0) >= 2) ({
+                onOverview = if ((live.navPath?.size ?: 0) < 2) onRainView else ({
                     overview = !overview
                     free = false
-                }) else null,
+                }),
+                overviewLabel = if ((live.navPath?.size ?: 0) >= 2) "路線總覽" else "看附近雨區",
                 overview = overview,
                 onClose = onClose,
             )
@@ -523,7 +533,7 @@ private fun AheadCard(label: String, title: String, detail: String, colors: Ride
 
 /** 目前位置的天氣：溫度與天氣圖示；下雨時改成藍底「下雨中」加雨量 */
 @Composable
-private fun WeatherChip(weather: NowWeather, night: Boolean, colors: RideColors) {
+private fun WeatherChip(weather: NowWeather, night: Boolean, colors: RideColors, onClick: (() -> Unit)? = null) {
     val wet = weather.wet
     val snow = weather.weatherCode?.let(WeatherCodes::isSnow) == true
     val background = if (wet) Palette.Primary else colors.glass
@@ -538,6 +548,7 @@ private fun WeatherChip(weather: NowWeather, night: Boolean, colors: RideColors)
     val mm = weather.rainMm?.takeIf { wet && it > 0 }?.let { "%.1f mm".format(Locale.US, it) }
     Row(
         Modifier.shadow(4.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(background)
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClickLabel = "看雨區", onClick = onClick) else Modifier)
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .semantics { contentDescription = listOfNotNull("目前天氣", label, temp, mm).joinToString("，") },
         verticalAlignment = Alignment.CenterVertically,
@@ -547,6 +558,7 @@ private fun WeatherChip(weather: NowWeather, night: Boolean, colors: RideColors)
         Column {
             Text(listOfNotNull(temp, label).joinToString(" "), color = ink, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             mm?.let { Text("每小時 $it", color = ink2, fontSize = 12.sp, maxLines = 1) }
+            if (onClick != null) Text("看雨區 ›", color = ink, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         }
     }
 }
@@ -692,6 +704,7 @@ private fun BottomBar(
     onPause: (() -> Unit)?,
     onStop: () -> Unit,
     onOverview: (() -> Unit)?,
+    overviewLabel: String,
     overview: Boolean,
     onClose: () -> Unit,
 ) {
@@ -719,7 +732,7 @@ private fun BottomBar(
                 PanelButton("結束", colors.danger, colors.dangerInk, onStop, Modifier.weight(1f))
             }
             Row(Modifier.padding(top = 10.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                onOverview?.let { PanelButton(if (overview) "跟著我" else "路線總覽", colors.softButton, colors.ink, it, Modifier.weight(1f)) }
+                onOverview?.let { PanelButton(if (overview) "跟著我" else overviewLabel, colors.softButton, colors.ink, it, Modifier.weight(1f)) }
                 PanelButton("收起畫面", colors.softButton, colors.ink, onClose, Modifier.weight(1f))
             }
         }
@@ -763,6 +776,28 @@ private fun PanelButton(text: String, background: Color, color: Color, onClick: 
 }
 
 /** GPS 訊號：三格訊號＋文字；綠（良好）、黃（普通）、橘（弱）、灰（搜尋中） */
+/** 地圖上雷達色塊的圖例；只在拉遠或拖動地圖時顯示 */
+@Composable
+private fun RadarLegend(colors: RideColors) {
+    Row(
+        Modifier
+            .shadow(3.dp, RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.glass)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("未來 1 小時", color = colors.ink2, fontSize = 12.sp, maxLines = 1)
+        listOf(0.5f to "小雨", 2f to "1 mm", 7f to "5 mm", 20f to "10 mm 以上").forEach { (mm, label) ->
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.size(12.dp).clip(RoundedCornerShape(3.dp)).background(Color(nowcastArgb(mm)).copy(alpha = 1f)))
+            Spacer(Modifier.width(3.dp))
+            Text(label, color = colors.ink, fontSize = 12.sp, maxLines = 1)
+        }
+    }
+}
+
 /** 沒有路況時的原因（小字），截圖就看得出是沒資料、查詢失敗還是額度用完 */
 @Composable
 private fun TrafficNote(text: String, colors: RideColors) {
@@ -770,7 +805,7 @@ private fun TrafficNote(text: String, colors: RideColors) {
         "路況：$text",
         color = colors.ink2,
         fontSize = 12.sp,
-        maxLines = 2,
+        maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier
             .shadow(3.dp, RoundedCornerShape(12.dp))

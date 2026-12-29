@@ -66,6 +66,13 @@ jobs:
             echo "::notice::尚未設定 GOOGLE_SERVICES_JSON，這次建置不含 Crashlytics。"
           fi
 
+      - name: 檢查 TDX 金鑰（只提醒，不擋建置）
+        continue-on-error: true
+        env:
+          TDX_CLIENT_ID: ${{ secrets.TDX_CLIENT_ID }}
+          TDX_CLIENT_SECRET: ${{ secrets.TDX_CLIENT_SECRET }}
+        run: bash .github/scripts/check-tdx.sh
+
       - name: 單元測試、畫面截圖並建置 Release APK
         env:
           SIGNING_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
