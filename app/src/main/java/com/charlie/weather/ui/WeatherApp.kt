@@ -133,10 +133,10 @@ fun WeatherApp(
     var routeRequest by remember { mutableStateOf<RouteRequest?>(null) }
     // 出門頁的語音輸入面板
     var voiceOpen by remember { mutableStateOf(false) }
-    var voiceHint by remember { mutableStateOf(!AppSettings(context).usedVoiceRoute) }
     var lastRouteRequest by remember { mutableStateOf<RouteRequest?>(null) }
     LaunchedEffect(routeRequest) { routeRequest?.let { lastRouteRequest = it } }
     val context = LocalContext.current
+    var voiceHint by remember { mutableStateOf(!AppSettings(context).usedVoiceRoute) }
     // 第一次使用時的出門設定；已經有常用路線或自訂地點的人（升級前就在用）不顯示
     var showSetup by rememberSaveable {
         mutableStateOf(
