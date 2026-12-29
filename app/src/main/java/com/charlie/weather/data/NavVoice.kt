@@ -76,7 +76,7 @@ class NavVoice {
         /** 畫面上動作和路名中間有空格，念的時候不要停頓 */
         private fun spoken(text: String): String = text.replace(Regex("(?<=[轉口入環右左走]) "), "")
 
-        fun start(route: NavRoute): String =
-            "開始導航，全程${NavGuide.distanceLabel(route.lengthM)}，約 ${route.durationMinutes.roundToInt().coerceAtLeast(1)} 分鐘"
+        /** 開始導航後說一次，數字和畫面底部相同 */
+        fun total(nav: NavInstruction): String = "全程 ${nav.kmText} 公里，約 ${nav.minutesText} 分鐘"
     }
 }

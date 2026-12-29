@@ -1,6 +1,7 @@
 package com.charlie.weather.data
 
 import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -26,7 +27,11 @@ data class NavInstruction(
     val turnIndex: Int = -1,
     /** 下一個轉彎到再下一個多少公尺 */
     val thenDistanceM: Double? = null,
-)
+) {
+    /** 底部欄和語音共用同一組數字：剩幾分鐘（無條件進位）、剩幾公里 */
+    val minutesText: String get() = "%.0f".format(Locale.US, ceil(remainingMinutes))
+    val kmText: String get() = "%.1f".format(Locale.US, remainingM / 1000)
+}
 
 /** 目前位置投影到導航路線上的結果 */
 data class NavPosition(val alongM: Double, val offRouteM: Double)
