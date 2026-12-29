@@ -111,14 +111,14 @@ class TrafficLiveTest {
     fun shortJamNearTheStartIsKept() {
         // 2026-12-29 實機：全長 15 公里，出門 110 公尺後轉進西藏路，200 公尺的壅塞被併掉、整段是藍色
         val long = listOf(LatLon(25.0, 121.5), LatLon(25.14, 121.5))
-        val colored = TrafficArea.onRoute(listOf(section(25.001, 25.0028, TrafficLevel.JAM)), long)
+        val colored = TrafficArea.onRoute(listOf(section(25.001, 25.0022, TrafficLevel.JAM)), long)
         assertEquals(listOf(TrafficLevel.JAM), colored.map { it.level })
         // 前面 110 公尺沒有資料，不能一起塗紅
         // 誤差：比對半徑 30 公尺加一步 20 公尺
         assertEquals(110.0, colored.single().fromM, 50.0)
-        assertEquals(310.0, colored.single().toM, 50.0)
+        assertEquals(243.0, colored.single().toM, 50.0)
         // 一樣短的車多照舊併掉
-        assertTrue(TrafficArea.onRoute(listOf(section(25.001, 25.0028, TrafficLevel.SLOW)), long).isEmpty())
+        assertTrue(TrafficArea.onRoute(listOf(section(25.001, 25.0022, TrafficLevel.SLOW)), long).isEmpty())
     }
 
     @Test
