@@ -11,6 +11,9 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.time.Duration
+import java.time.Instant
+import java.time.OffsetDateTime
 import java.util.zip.GZIPInputStream
 
 /** 路況：只分三級；沒有資料的路段不畫（不當成順暢） */
@@ -24,6 +27,8 @@ data class TrafficResult(
     val note: String? = null,
     /** TDX 不接受這組金鑰：再試也一樣，不用繼續查 */
     val keyRejected: Boolean = false,
+    /** 這一分鐘的次數滿了，還有來源沒查到：過一分鐘接著查 */
+    val rateLimited: Boolean = false,
 )
 
 /** TDX 不接受這組 Client Id／Secret */
@@ -42,6 +47,7 @@ class TdxTraffic(
 ) {
     private val lock = Mutex()
     private var token: Pair<String, Long>? = null
+    private var limitedUntil = 0L
     private val shapes = mutableMapOf<String, Map<String, List<LatLon>>>()
     private val live = mutableMapOf<String, Pair<Long, Map<String, TrafficLevel>>>()
 
@@ -69,10 +75,10 @@ class TdxTraffic(
                 return@withLock TrafficResult(emptyList(), KEY_REJECTED, keyRejected = true)
             } catch (e: IOException) {
                 failures += "${label(source)}即時 ${e.message ?: "連線失敗"}"
-                live[source]?.second ?: continue
+                recent(source) ?: continue
             } catch (e: org.json.JSONException) {
                 failures += "${label(source)}即時格式不符"
-                live[source]?.second ?: continue
+                recent(source) ?: continue
             }
             levels.forEach { (id, level) ->
                 val points = shape[id] ?: return@forEach
@@ -80,8 +86,12 @@ class TdxTraffic(
             }
             if (levels.isNotEmpty() && shape.isNotEmpty() && levels.keys.none { it in shape }) failures += "${label(source)}路段代碼對不上"
         }
-        TrafficResult(result, note(result.isNotEmpty(), failures))
+        TrafficResult(result, note(result.isNotEmpty(), failures), rateLimited = failures.any { "HTTP 429" in it })
     }
+
+    /** 這次查不到時先用上次的，太舊就不用 */
+    private fun recent(source: String): Map<String, TrafficLevel>? =
+        live[source]?.takeIf { System.currentTimeMillis() - it.first < KEEP_MS }?.second
 
     private suspend fun shapesOf(source: String): Map<String, List<LatLon>> {
         shapes[source]?.let { return it }
@@ -103,7 +113,7 @@ class TdxTraffic(
 
     private suspend fun liveOf(source: String): Map<String, TrafficLevel> {
         live[source]?.takeIf { System.currentTimeMillis() - it.first < LIVE_MS }?.let { return it.second }
-        val levels = parseLive(get("$BASE/Live/$source?\$format=JSON&\$select=SectionID,CongestionLevel"))
+        val levels = parseLive(source, get("$BASE/Live/$source?\$format=JSON&\$select=SectionID,CongestionLevel,DataCollectTime"), Instant.now())
         live[source] = System.currentTimeMillis() to levels
         return levels
     }
@@ -136,6 +146,8 @@ class TdxTraffic(
     }
 
     private suspend fun get(url: String): String {
+        // 這一分鐘已經滿了就不要再送，送了也是 429
+        if (System.currentTimeMillis() < limitedUntil) throw IOException("HTTP 429")
         val bearer = try {
             accessToken()
         } catch (e: org.json.JSONException) {
@@ -148,6 +160,7 @@ class TdxTraffic(
                 conn.readTimeout = 30_000
                 conn.setRequestProperty("Authorization", "Bearer $bearer")
                 conn.setRequestProperty("Accept-Encoding", "gzip")
+                if (conn.responseCode == 429) limitedUntil = System.currentTimeMillis() + LIMIT_MS
                 if (conn.responseCode !in 200..299) throw IOException("HTTP ${conn.responseCode}")
                 val stream = if (conn.contentEncoding.equals("gzip", ignoreCase = true)) GZIPInputStream(conn.inputStream) else conn.inputStream
                 stream.bufferedReader().use { it.readText() }
@@ -172,7 +185,8 @@ class TdxTraffic(
             if (found && failures.isEmpty()) return null
             val text = failures.joinToString("、")
             return when {
-                failures.any { "HTTP 429" in it } -> "TDX 查詢次數用完，稍後再試"
+                failures.all { "HTTP 429" in it } && found -> null // 其餘的一分鐘後接著查
+                failures.any { "HTTP 429" in it } -> "TDX 每分鐘次數已滿，1 分鐘後再查"
                 failures.any { "HTTP 401" in it || "HTTP 403" in it } -> "TDX 金鑰無效（$text）"
                 failures.isNotEmpty() && !found -> "查詢失敗：$text"
                 failures.isNotEmpty() -> "部分查不到：$text"
@@ -189,6 +203,11 @@ class TdxTraffic(
         private const val TOKEN_URL = "https://tdx.transportdata.tw/auth/realms/TDXConnect/protocol/openid-connect/token"
         private const val BASE = "https://tdx.transportdata.tw/api/basic/v2/Road/Traffic"
         private const val LIVE_MS = 2 * 60_000L
+        private const val KEEP_MS = 10 * 60_000L
+        private const val STALE_MINUTES = 30
+
+        /** 收到 429 之後多久內不再送 */
+        private const val LIMIT_MS = 60_000L
         private const val SHAPE_MS = 7 * 24 * 60 * 60_000L
 
         /** 有市區即時路況的縣市與大約的外框（南、西、北、東），只用來決定要查哪些縣市 */
@@ -206,22 +225,34 @@ class TdxTraffic(
             "PingtungCounty" to doubleArrayOf(21.89, 120.40, 22.90, 120.92),
         )
 
-        /** 外框會用到的資料來源：國道、省道一定查，市區只查外框有碰到的縣市 */
+        /** 外框會用到的資料來源：國道、省道一定查，市區只查外框有碰到的縣市；市區先查，次數滿了也先看得到附近 */
         fun sourcesFor(south: Double, west: Double, north: Double, east: Double): List<String> =
-            listOf("Freeway", "Highway") + CITIES.filter { (_, b) -> south <= b[2] && north >= b[0] && west <= b[3] && east >= b[1] }
-                .keys.map { "City/$it" }
+            CITIES.filter { (_, b) -> south <= b[2] && north >= b[0] && west <= b[3] && east >= b[1] }
+                .keys.map { "City/$it" } + listOf("Freeway", "Highway")
+
+        /** 分 A～F 六級（桃園 A～E 五級）的縣市 */
+        private val LETTER_GRADES = setOf("City/Taipei", "City/Keelung", "City/Taoyuan")
 
         /**
-         * 壅塞級別轉成三級。TDX 各機關的級別定義不同，但都是 1 最順暢、數字越大越塞；
-         * -1 是道路封閉（當成壅塞）；0、-99（資料異常）或沒有值時不畫。
+         * 壅塞級別轉成三級。各機關分的級數不同（2026-12 查 TDX CongestionLevel）：
+         * 國道 1 順暢、2～3 車多、4～5 壅塞；臺北、基隆、桃園是 A～F，A、B 當順暢，C、D 當車多，E、F 當壅塞；
+         * 省道和其他縣市 1 順暢、2 車多、3 以上壅塞。
+         * -1 是道路封閉（當成壅塞）；0、-99（資料不足）或沒有值時不畫。
          */
-        fun level(congestion: Int?): TrafficLevel? = when {
-            congestion == null -> null
-            congestion == -1 -> TrafficLevel.JAM
-            congestion <= 0 -> null
-            congestion == 1 -> TrafficLevel.FREE
-            congestion == 2 -> TrafficLevel.SLOW
-            else -> TrafficLevel.JAM
+        fun level(source: String, congestion: Int?): TrafficLevel? {
+            val (free, slow) = when (source) {
+                "Freeway" -> 1 to 3
+                in LETTER_GRADES -> 2 to 4
+                else -> 1 to 2
+            }
+            return when {
+                congestion == null -> null
+                congestion == -1 -> TrafficLevel.JAM
+                congestion <= 0 -> null
+                congestion <= free -> TrafficLevel.FREE
+                congestion <= slow -> TrafficLevel.SLOW
+                else -> TrafficLevel.JAM
+            }
         }
 
         /** TDX 的回應是包了一層的物件（資料陣列在其中一個欄位），也接受直接是陣列 */
@@ -234,14 +265,17 @@ class TdxTraffic(
             return JSONArray()
         }
 
-        fun parseLive(json: String): Map<String, TrafficLevel> {
+        /** [now] 之前超過 [STALE_MINUTES] 分鐘的資料不算即時（省道有些路段停在前一天），不畫 */
+        fun parseLive(source: String, json: String, now: Instant): Map<String, TrafficLevel> {
             val array = items(json)
             val result = mutableMapOf<String, TrafficLevel>()
             for (i in 0 until array.length()) {
                 val item = array.optJSONObject(i) ?: continue
                 val id = item.optString("SectionID").takeIf { it.isNotBlank() } ?: continue
+                val collected = runCatching { OffsetDateTime.parse(item.optString("DataCollectTime")).toInstant() }.getOrNull()
+                if (collected != null && Duration.between(collected, now).toMinutes() > STALE_MINUTES) continue
                 val congestion = if (item.has("CongestionLevel")) item.optString("CongestionLevel").toIntOrNull() else null
-                level(congestion)?.let { result[id] = it }
+                level(source, congestion)?.let { result[id] = it }
             }
             return result
         }

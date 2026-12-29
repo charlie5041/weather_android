@@ -41,17 +41,9 @@ rm -f "$out"
 echo "::add-mask::$token"
 echo "TDX 登入成功"
 
-for path in Live/City/Taipei SectionShape/City/Taipei Live/Freeway SectionShape/Freeway Live/Highway SectionShape/Highway; do
-  body=$(mktemp)
-  code=$(curl -sS -m 60 --compressed -o "$body" -w '%{http_code}' -H "Authorization: Bearer $token" "$BASE/$path?\$format=JSON")
-  echo "== $path HTTP $code，$(wc -c < "$body") bytes"
-  if [ "$code" = 200 ]; then
-    jq -c 'if type == "array" then {n: length, first: .[0]} else {keys: keys, n: ([.[] | arrays][0] | length), first: ([.[] | arrays][0][0])} end' "$body" | cut -c1-700
-    case "$path" in Live/*) jq -c '[.. | objects | select(has("SectionID")) | .CongestionLevel] | group_by(.) | map({level: .[0], n: length})' "$body" ;; esac
-  else
-    head -c 300 "$body"; echo
-  fi
-  rm -f "$body"
-  sleep 1
+# 即時路況有沒有在更新（省道曾經整份停在前一天）。免費會員每分鐘只能查幾次（實測第 6 次回 429），所以只查三份
+for path in Live/City/Taipei Live/Freeway Live/Highway; do
+  echo "== $path"
+  curl -sS -m 30 --compressed -H "Authorization: Bearer $token" "$BASE/$path?\$format=JSON&\$select=SectionID,CongestionLevel,DataCollectTime" | jq -c '[.. | objects | select(has("SectionID"))] | {n: length, hours: (group_by(.DataCollectTime[0:13]) | map([.[0].DataCollectTime[0:13], length]) | .[-6:])}'
 done
 exit 0

@@ -367,6 +367,7 @@ class RideService : Service() {
             }
             // 還沒定位，或有目的地但導航路線還沒規劃好：過幾秒再試，不要等滿 2 分鐘
             val waiting = box == null || (route != null && path == null && navJob?.isActive == true)
+            var limited = false
             if (box != null && !paused) {
                 if (traffic.isEmpty() && trafficNote == null) {
                     // 第一次要下載路段線形，可能要一陣子
@@ -387,8 +388,9 @@ class RideService : Service() {
                 trafficNote = found.note
                 _live.update { it?.copy(traffic = traffic, trafficNote = trafficNote) }
                 if (found.keyRejected) return
+                limited = found.rateLimited
             }
-            delay(if (waiting) SOON_MS else TRAFFIC_MS)
+            delay(if (waiting) SOON_MS else if (limited) TRAFFIC_LIMITED_MS else TRAFFIC_MS)
         }
     }
 
@@ -1284,6 +1286,8 @@ class RideService : Service() {
         /** 改道：連續這麼多筆 GPS 偏離路線、精度在這以內、兩次之間至少隔這麼久 */
         private const val LAST_KNOWN_MS = 10 * 60_000L
         private const val TRAFFIC_MS = 2 * 60_000L
+        /** TDX 每分鐘次數滿了：過一分鐘接著查剩下的 */
+        private const val TRAFFIC_LIMITED_MS = 65_000L
         private const val TRAFFIC_ROUTE_PAD_KM = 0.3
         private const val TRAFFIC_NEAR_KM = 2.0
         private const val NAV_ARRIVE_M = 50.0
