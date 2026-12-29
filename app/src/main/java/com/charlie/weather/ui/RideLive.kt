@@ -220,10 +220,12 @@ fun RideScreen(
     val colors = remember(night) { RideColors(night) }
     var expanded by rememberSaveable { mutableStateOf(false) }
     var overview by rememberSaveable { mutableStateOf(false) }
+    // 拖過地圖：不再跟著目前位置，直到按「回到目前位置」
+    var free by rememberSaveable { mutableStateOf(false) }
     val density = LocalDensity.current
     val puckFraction = 0.66f
     var rainScreen by remember { mutableStateOf(emptyList<Offset>()) }
-    LaunchedEffect(live.rainZones.isEmpty()) { if (live.rainZones.isEmpty()) rainScreen = emptyList() }
+    LaunchedEffect(live.rainSpots.isEmpty()) { if (live.rainSpots.isEmpty()) rainScreen = emptyList() }
     Box(Modifier.fillMaxSize().background(colors.mapPlaceholder)) {
         if (showMap) {
             RideMap(
@@ -232,20 +234,23 @@ fun RideScreen(
                 route = live.navPath,
                 dark = night,
                 overview = overview,
+                following = !free,
+                onUserMove = { free = true },
                 puckFraction = puckFraction,
                 topInsetPx = with(density) { 260.dp.roundToPx() },
                 bottomInsetPx = with(density) { 170.dp.roundToPx() },
                 modifier = Modifier.fillMaxSize(),
-                rainSpots = live.rainZones.flatten().take(MAX_RAIN_SPOTS),
+                rainSpots = live.rainSpots,
+                rainLines = live.rainLines,
                 onRainScreen = { rainScreen = it },
                 traffic = live.traffic,
             )
         }
-        if (live.position != null && !overview) {
+        if (live.position != null && !overview && !free) {
             Puck(colors, Modifier.align(BiasAlignment(0f, puckFraction * 2 - 1)))
         }
         // 雨絲：前方預報會下雨的地方（跟著地圖），加上目前位置正在下雨時的位置附近
-        val wetHere = live.weather?.wet == true && live.position != null && !overview
+        val wetHere = live.weather?.wet == true && live.position != null && !overview && !free
         if (wetHere || rainScreen.isNotEmpty()) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val here = Offset(constraints.maxWidth / 2f, constraints.maxHeight * puckFraction)
@@ -306,6 +311,13 @@ fun RideScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 live.gps(now)?.let { GpsChip(it, colors) }
                 Spacer(Modifier.weight(1f))
+                if (free || overview) {
+                    RecenterButton(colors) {
+                        free = false
+                        overview = false
+                    }
+                    Spacer(Modifier.width(10.dp))
+                }
                 if (!live.paused) onReportCamera?.let { ReportButton(it) }
             }
             BottomBar(
@@ -316,7 +328,10 @@ fun RideScreen(
                 onToggle = { expanded = !expanded },
                 onPause = if (live.startedAt != null) (if (live.paused) onResume else onPause) else null,
                 onStop = onStop,
-                onOverview = if ((live.navPath?.size ?: 0) >= 2) ({ overview = !overview }) else null,
+                onOverview = if ((live.navPath?.size ?: 0) >= 2) ({
+                    overview = !overview
+                    free = false
+                }) else null,
                 overview = overview,
                 onClose = onClose,
             )
@@ -599,14 +614,11 @@ private fun AheadList(items: List<AheadItem>, colors: RideColors, modifier: Modi
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(10.dp).clip(CircleShape).background(aheadColor(item.kind)))
                 Spacer(Modifier.width(8.dp))
-                Text(
-                    RideAhead.distanceLabel(item.km),
-                    color = colors.ink,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.width(64.dp),
-                    maxLines = 1,
-                )
+                val (number, unit) = RideAhead.distanceParts(item.km)
+                Column(Modifier.width(56.dp)) {
+                    Text(number, color = colors.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    if (unit.isNotEmpty()) Text(unit, color = colors.ink2, fontSize = 11.sp, maxLines = 1)
+                }
                 Column(Modifier.weight(1f)) {
                     Text(item.title, color = colors.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     item.detail?.let { Text(it, color = colors.ink2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
@@ -632,6 +644,24 @@ private fun SpeedChip(speed: Int?, colors: RideColors) {
         Text(speed?.toString() ?: "–", color = colors.ink, fontSize = 34.sp, fontWeight = FontWeight.Black, lineHeight = 38.sp)
         Text("公里/時", color = colors.ink2, fontSize = 12.sp)
     }
+}
+
+/** 拖過地圖或看路線總覽時出現：回到跟著目前位置、行進方向朝上 */
+@Composable
+private fun RecenterButton(colors: RideColors, onClick: () -> Unit) {
+    Text(
+        "◎ 回到目前位置",
+        color = colors.ink,
+        fontSize = 15.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .shadow(4.dp, RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(24.dp))
+            .background(colors.glass)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+    )
 }
 
 @Composable
@@ -801,5 +831,3 @@ private fun CameraGlow(modifier: Modifier = Modifier) {
     }
 }
 
-/** 地圖上最多畫幾團雨（太多會拖慢畫面） */
-private const val MAX_RAIN_SPOTS = 12

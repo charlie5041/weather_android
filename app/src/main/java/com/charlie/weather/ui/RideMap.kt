@@ -41,6 +41,7 @@ import java.util.Locale
  * 騎乘畫面的地圖：OpenFreeMap 的 OpenStreetMap 向量圖磚（免金鑰、不限量，要標示來源），
  * 白天淺色、日落後深色。路名改用中文（原本的樣式是「拼音 中文」）。
  * 地圖跟著目前位置與行進方向轉（行進方向朝上），目前位置放在畫面約 2/3 高的地方，前方看得比較多。
+ * 可以用手指拖動、縮放（像 Google 地圖）：一拖就不再跟著目前位置（[onUserMove]），按「回到目前位置」才再跟著。
  */
 @Composable
 fun RideMap(
@@ -50,6 +51,9 @@ fun RideMap(
     dark: Boolean,
     /** 路線總覽：整條路線放進畫面，不跟著目前位置 */
     overview: Boolean,
+    /** false＝使用者拖過地圖，鏡頭不動，目前位置改畫在地圖上 */
+    following: Boolean,
+    onUserMove: () -> Unit,
     /** 目前位置在畫面高度的比例（0 頂端、1 底部），和畫在上面的位置標記一致 */
     puckFraction: Float,
     /** 路線總覽時上下要留給轉彎卡與底部欄的空間 */
@@ -59,6 +63,8 @@ fun RideMap(
     /** 前方預報會下雨的點：地圖上畫一團淡淡的雨雲，並把它們在畫面上的位置交給 [onRainScreen] 畫雨絲 */
     rainSpots: List<LatLon> = emptyList(),
     onRainScreen: (List<Offset>) -> Unit = {},
+    /** 沿路線預報會下雨的路段：路線外面一圈淡藍色的雨帶，拉遠也看得到整條路哪裡會下雨 */
+    rainLines: List<List<LatLon>> = emptyList(),
     /** 即時路況：綠＝順暢、琥珀＝車多、紅＝壅塞；畫在路線上面，有路線時服務只給車多或壅塞的路段 */
     traffic: List<TrafficSegment> = emptyList(),
 ) {
@@ -73,8 +79,10 @@ fun RideMap(
             onCreate(null)
             getMapAsync { m ->
                 m.uiSettings.apply {
-                    // 騎車時不讓手套誤觸把地圖拖走；要看全程用「路線總覽」
-                    setAllGesturesEnabled(false)
+                    // 可以拖動、縮放；不能旋轉和傾斜（行進方向朝上，回到目前位置時再轉回來）
+                    setAllGesturesEnabled(true)
+                    setRotateGesturesEnabled(false)
+                    setTiltGesturesEnabled(false)
                     setCompassEnabled(false)
                     setLogoGravity(Gravity.BOTTOM or Gravity.START)
                     setAttributionGravity(Gravity.BOTTOM or Gravity.START)
@@ -128,12 +136,12 @@ fun RideMap(
     LaunchedEffect(style, rainSpots) {
         val s = style ?: return@LaunchedEffect
         (s.getSource(RAIN_SOURCE) as? GeoJsonSource)?.setGeoJson(pointsJson(rainSpots))
-        map?.let { m -> report(spots.map { m.projection.toScreenLocation(LatLng(it.latitude, it.longitude)).let { p -> Offset(p.x, p.y) } }) }
+        map?.let { m -> report(onScreen(m, spots, mapView.width, mapView.height)) }
     }
     DisposableEffect(map) {
         val m = map ?: return@DisposableEffect onDispose {}
         val project = {
-            report(spots.map { m.projection.toScreenLocation(LatLng(it.latitude, it.longitude)).let { p -> Offset(p.x, p.y) } })
+            report(onScreen(m, spots, mapView.width, mapView.height))
         }
         val move = MapLibreMap.OnCameraMoveListener { project() }
         val idle = MapLibreMap.OnCameraIdleListener { project() }
@@ -145,14 +153,37 @@ fun RideMap(
         }
     }
 
+    val userMoved by rememberUpdatedState(onUserMove)
+    DisposableEffect(map) {
+        val m = map ?: return@DisposableEffect onDispose {}
+        val started = MapLibreMap.OnCameraMoveStartedListener { reason ->
+            if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) userMoved()
+        }
+        m.addOnCameraMoveStartedListener(started)
+        onDispose { m.removeOnCameraMoveStartedListener(started) }
+    }
+
+    LaunchedEffect(style, rainLines) {
+        val s = style ?: return@LaunchedEffect
+        (s.getSource(RAIN_LINE_SOURCE) as? GeoJsonSource)?.setGeoJson(linesJson(rainLines))
+    }
+
+    // 不跟著目前位置時（拖過地圖、路線總覽），目前位置畫在地圖上
+    LaunchedEffect(style, position, following, overview) {
+        val s = style ?: return@LaunchedEffect
+        val show = position != null && (!following || overview)
+        (s.getSource(ME_SOURCE) as? GeoJsonSource)?.setGeoJson(pointsJson(if (show) listOfNotNull(position) else emptyList()))
+    }
+
     LaunchedEffect(style, traffic) {
         val s = style ?: return@LaunchedEffect
         (s.getSource(TRAFFIC_SOURCE) as? GeoJsonSource)?.setGeoJson(trafficJson(traffic))
     }
 
-    LaunchedEffect(map, style, position, bearing, overview, route) {
+    LaunchedEffect(map, style, position, bearing, overview, route, following) {
         val m = map ?: return@LaunchedEffect
         if (style == null) return@LaunchedEffect
+        if (!following) return@LaunchedEffect
         val path = route.orEmpty()
         if (overview && path.size >= 2) {
             val bounds = LatLngBounds.Builder().includes(path.map { LatLng(it.latitude, it.longitude) }).build()
@@ -180,6 +211,20 @@ private const val STYLE_LIGHT = "https://tiles.openfreemap.org/styles/positron"
 private const val STYLE_DARK = "https://tiles.openfreemap.org/styles/dark"
 private const val ROUTE_SOURCE = "ride-route"
 private const val RAIN_SOURCE = "ride-rain"
+private const val RAIN_LINE_SOURCE = "ride-rain-line"
+private const val ME_SOURCE = "ride-me"
+/** 畫雨絲的點最多幾個（太多會卡） */
+private const val MAX_RAIN_SPOTS = 12
+
+/** 畫面上看得到的雨點（多留 100px 邊，雨絲才不會在邊緣突然消失） */
+private fun onScreen(m: MapLibreMap, spots: List<LatLon>, width: Int, height: Int): List<Offset> {
+    val pad = 100f
+    return spots.asSequence()
+        .map { m.projection.toScreenLocation(LatLng(it.latitude, it.longitude)).let { p -> Offset(p.x, p.y) } }
+        .filter { width <= 0 || (it.x in -pad..width + pad && it.y in -pad..height + pad) }
+        .take(MAX_RAIN_SPOTS)
+        .toList()
+}
 private const val TRAFFIC_SOURCE = "ride-traffic"
 private const val FOLLOW_ZOOM = 16.0
 private val TAIWAN = LatLon(23.7, 121.0)
@@ -201,6 +246,25 @@ private fun addRouteLayers(style: Style, dark: Boolean) {
         PropertyFactory.circleOpacity(if (dark) 0.35f else 0.28f),
         PropertyFactory.circleRadius(46f),
         PropertyFactory.circleBlur(1f),
+    )
+    style.addSource(GeoJsonSource(RAIN_LINE_SOURCE, linesJson(emptyList())))
+    // 會下雨的路段：路線外圍一圈淡藍色的雨帶（拉遠時變細但不會消失）
+    val rainBand = LineLayer("ride-rain-band", RAIN_LINE_SOURCE).withProperties(
+        PropertyFactory.lineColor(if (dark) "#60A5FA" else "#3B82F6"),
+        PropertyFactory.lineOpacity(if (dark) 0.45f else 0.35f),
+        PropertyFactory.lineWidth(
+            Expression.interpolate(Expression.linear(), Expression.zoom(), Expression.stop(6, 10f), Expression.stop(12, 18f), Expression.stop(16, 26f)),
+        ),
+        PropertyFactory.lineBlur(2f),
+        PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+        PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+    )
+    style.addSource(GeoJsonSource(ME_SOURCE, pointsJson(emptyList())))
+    val me = CircleLayer("ride-me", ME_SOURCE).withProperties(
+        PropertyFactory.circleColor(if (dark) "#38BDF8" else "#0369A1"),
+        PropertyFactory.circleRadius(9f),
+        PropertyFactory.circleStrokeColor("#FFFFFF"),
+        PropertyFactory.circleStrokeWidth(3f),
     )
     val casing = LineLayer("ride-route-casing", ROUTE_SOURCE).withProperties(
         PropertyFactory.lineColor(if (dark) "#0F172A" else "#FFFFFF"),
@@ -233,15 +297,19 @@ private fun addRouteLayers(style: Style, dark: Boolean) {
     val firstLabel = style.layers.firstOrNull { it is SymbolLayer }?.id
     if (firstLabel != null) {
         style.addLayerBelow(cloud, firstLabel)
+        style.addLayerBelow(rainBand, firstLabel)
         style.addLayerBelow(casing, firstLabel)
         style.addLayerBelow(line, firstLabel)
         style.addLayerBelow(traffic, firstLabel)
     } else {
         style.addLayer(cloud)
+        style.addLayer(rainBand)
         style.addLayer(casing)
         style.addLayer(line)
         style.addLayer(traffic)
     }
+    // 目前位置在最上面（蓋過路名也沒關係）
+    style.addLayer(me)
 }
 
 private fun pointsJson(points: List<LatLon>): String {
@@ -255,6 +323,13 @@ private fun trafficJson(segments: List<TrafficSegment>): String {
         """{"type":"Feature","properties":{"level":"${segment.level.name}"},"geometry":{"type":"LineString","coordinates":[$coords]}}"""
     }
     return """{"type":"FeatureCollection","features":[$features]}"""
+}
+
+private fun linesJson(lines: List<List<LatLon>>): String {
+    val parts = lines.filter { it.size >= 2 }.joinToString(",") { line ->
+        "[" + line.joinToString(",") { String.format(Locale.US, "[%.6f,%.6f]", it.longitude, it.latitude) } + "]"
+    }
+    return """{"type":"Feature","properties":{},"geometry":{"type":"MultiLineString","coordinates":[$parts]}}"""
 }
 
 private fun lineJson(points: List<LatLon>): String {
