@@ -19,7 +19,15 @@ enum class TrafficLevel { FREE, SLOW, JAM }
 data class TrafficSegment(val points: List<LatLon>, val level: TrafficLevel)
 
 /** 一次查詢的結果；[note] 是畫面上要說的原因（查到路況時為 null），截圖就看得出為什麼沒有路況 */
-data class TrafficResult(val segments: List<TrafficSegment>, val note: String? = null)
+data class TrafficResult(
+    val segments: List<TrafficSegment>,
+    val note: String? = null,
+    /** TDX 不接受這組金鑰：再試也一樣，不用繼續查 */
+    val keyRejected: Boolean = false,
+)
+
+/** TDX 不接受這組 Client Id／Secret */
+class TdxKeyRejected : IOException("金鑰不被接受")
 
 /**
  * 交通部 TDX 的即時路況（發布路段的壅塞級別）：國道、省道，以及有提供的縣市市區道路
@@ -46,6 +54,8 @@ class TdxTraffic(
         for (source in sources) {
             val shape = try {
                 shapesOf(source)
+            } catch (e: TdxKeyRejected) {
+                return@withLock TrafficResult(emptyList(), KEY_REJECTED, keyRejected = true)
             } catch (e: IOException) {
                 failures += "${label(source)}路段 ${e.message ?: "連線失敗"}"
                 continue
@@ -55,6 +65,8 @@ class TdxTraffic(
             }
             val levels = try {
                 liveOf(source)
+            } catch (e: TdxKeyRejected) {
+                return@withLock TrafficResult(emptyList(), KEY_REJECTED, keyRejected = true)
             } catch (e: IOException) {
                 failures += "${label(source)}即時 ${e.message ?: "連線失敗"}"
                 live[source]?.second ?: continue
@@ -79,6 +91,8 @@ class TdxTraffic(
         } else {
             try {
                 get("$BASE/SectionShape/$source?\$format=JSON").also { dir.mkdirs(); file.writeText(it) }
+            } catch (e: TdxKeyRejected) {
+                throw e
             } catch (e: IOException) {
                 // 下載失敗時用舊檔
                 if (file.exists()) file.readText() else throw e
@@ -107,6 +121,8 @@ class TdxTraffic(
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
                 conn.outputStream.use { it.write(body.toByteArray()) }
+                // 金鑰錯誤時 TDX 回 400 invalid_client（不是 401）
+                if (conn.responseCode in listOf(400, 401)) throw TdxKeyRejected()
                 if (conn.responseCode !in 200..299) throw IOException("登入 HTTP ${conn.responseCode}")
                 conn.inputStream.bufferedReader().use { it.readText() }
             } finally {
@@ -143,6 +159,7 @@ class TdxTraffic(
 
     companion object {
         const val NO_KEY = "沒有 TDX 金鑰"
+        const val KEY_REJECTED = "TDX 不接受這組金鑰，請更新"
 
         private fun label(source: String): String = when {
             source == "Freeway" -> "國道"
@@ -157,8 +174,8 @@ class TdxTraffic(
             return when {
                 failures.any { "HTTP 429" in it } -> "TDX 查詢次數用完，稍後再試"
                 failures.any { "HTTP 401" in it || "HTTP 403" in it } -> "TDX 金鑰無效（$text）"
-                failures.isNotEmpty() && !found -> "路況查詢失敗：$text"
-                failures.isNotEmpty() -> "部分路況查不到：$text"
+                failures.isNotEmpty() && !found -> "查詢失敗：$text"
+                failures.isNotEmpty() -> "部分查不到：$text"
                 else -> "這附近沒有 TDX 路況資料"
             }
         }

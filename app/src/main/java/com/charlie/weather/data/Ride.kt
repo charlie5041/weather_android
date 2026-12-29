@@ -77,6 +77,10 @@ data class LiveRide(
     val traffic: List<TrafficSegment> = emptyList(),
     /** 沒有路況時的原因（沒金鑰、查詢失敗、額度用完、這附近沒資料）；有路況時為 null */
     val trafficNote: String? = null,
+    /** 現在仍有效的雷達雨量（未來 1 小時），畫在地圖上 */
+    val radar: RainNowcast? = null,
+    /** 沒有路線時，附近哪裡有雨 */
+    val nearbyRain: NearbyRain? = null,
 ) {
     /** 現在的 GPS 訊號：畫面每秒重算，斷訊時不用等服務下次更新 */
     fun gps(now: Long): GpsSignal? =

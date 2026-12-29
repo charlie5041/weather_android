@@ -60,7 +60,7 @@ class TrafficLiveTest {
         assertNull(TdxTraffic.note(found = true, failures = emptyList()))
         assertEquals("這附近沒有 TDX 路況資料", TdxTraffic.note(found = false, failures = emptyList()))
         assertEquals("TDX 查詢次數用完，稍後再試", TdxTraffic.note(found = false, failures = listOf("省道即時 HTTP 429")))
-        assertTrue(TdxTraffic.note(found = false, failures = listOf("國道路段 登入 HTTP 401"))!!.startsWith("TDX 金鑰無效"))
-        assertTrue(TdxTraffic.note(found = true, failures = listOf("臺北即時 HTTP 500"))!!.startsWith("部分路況查不到"))
+        assertTrue(TdxTraffic.note(found = false, failures = listOf("國道路段 HTTP 401"))!!.startsWith("TDX 金鑰無效"))
+        assertTrue(TdxTraffic.note(found = true, failures = listOf("臺北即時 HTTP 500"))!!.startsWith("部分查不到"))
     }
 }
