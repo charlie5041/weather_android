@@ -1,10 +1,13 @@
 package com.charlie.weather.ui
 
 import android.Manifest
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.speech.RecognitionListener
+import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -84,6 +87,31 @@ val RouteVoiceExamples = listOf("從家到公司", "去日月潭", "公司回家
 
 private enum class VoiceState { Listening, Error, Unavailable, NoPermission }
 
+/** 一種辨識方式：哪個辨識服務（null＝系統預設）、語言、是否只用離線 */
+private data class VoiceAttempt(val service: ComponentName?, val language: String, val offline: Boolean)
+
+/**
+ * 依序嘗試的辨識方式。手機預設的辨識服務常是廠商自己的（不支援台灣華語），
+ * 所以有 Google 的辨識服務就先用；離線語言包沒下載時「只用離線」會回報不支援語言，再改成可以上網。
+ */
+private fun voiceAttempts(context: Context): List<VoiceAttempt> {
+    val services = runCatching {
+        context.packageManager.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0)
+            .mapNotNull { it.serviceInfo }
+            .filter { it.packageName.startsWith("com.google.") }
+            // Google App 的辨識服務排在 Speech Services 前面
+            .sortedBy { if (it.packageName == "com.google.android.googlequicksearchbox") 0 else 1 }
+            .map { ComponentName(it.packageName, it.name) }
+    }.getOrDefault(emptyList())
+    return (services + listOf<ComponentName?>(null)).flatMap { service ->
+        listOf(
+            VoiceAttempt(service, "zh-TW", offline = true),
+            VoiceAttempt(service, "zh-TW", offline = false),
+            VoiceAttempt(service, "cmn-Hant-TW", offline = false),
+        )
+    }
+}
+
 /**
  * 語音輸入面板：邊說邊出字，停頓後自動結束，結果交給 [onResult]。
  * 用系統的語音辨識（台灣華語），手機有離線語言包時優先離線；不存錄音。
@@ -115,17 +143,43 @@ fun VoiceSheet(
     LaunchedEffect(Unit) { if (!granted) permission.launch(Manifest.permission.RECORD_AUDIO) }
     val result by rememberUpdatedState(onResult)
     var recognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    val attempts = remember { voiceAttempts(context) }
+    // 目前用第幾種辨識方式；不支援語言時換下一種，全部不行再用系統的語音輸入畫面
+    var method by remember { mutableIntStateOf(0) }
+    val systemVoice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val text = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.takeIf { it.isNotBlank() }
+        if (text != null) {
+            partial = text
+            result(text)
+        } else {
+            state = VoiceState.Error
+            message = "沒聽清楚，再說一次"
+        }
+    }
+    fun systemVoiceIntent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-TW")
+        .putExtra(RecognizerIntent.EXTRA_PROMPT, "說起點和目的地")
 
-    DisposableEffect(granted, attempt) {
+    fun useSystemVoice(): Boolean = runCatching { systemVoice.launch(systemVoiceIntent()) }.isSuccess
+
+    DisposableEffect(granted, attempt, method) {
         if (!granted) return@DisposableEffect onDispose { }
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            state = VoiceState.Unavailable
+        val current = attempts.getOrNull(method)
+        if (current == null || !SpeechRecognizer.isRecognitionAvailable(context)) {
+            if (!useSystemVoice()) state = VoiceState.Unavailable
             return@DisposableEffect onDispose { }
         }
         state = VoiceState.Listening
         partial = ""
         message = null
-        val sr = SpeechRecognizer.createSpeechRecognizer(context)
+        val sr = runCatching {
+            if (current.service != null) SpeechRecognizer.createSpeechRecognizer(context, current.service) else SpeechRecognizer.createSpeechRecognizer(context)
+        }.getOrNull()
+        if (sr == null) {
+            method++
+            return@DisposableEffect onDispose { }
+        }
         recognizer = sr
         sr.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
@@ -150,6 +204,12 @@ fun VoiceSheet(
             }
 
             override fun onError(error: Int) {
+                // 不支援語言、服務連不上：換下一種辨識方式（還沒聽到任何字時才換）
+                if (partial.isEmpty() && error in setOf(12, 13, SpeechRecognizer.ERROR_CLIENT, 11)) {
+                    android.util.Log.i("VoiceSheet", "recognizer $current failed with $error, trying next")
+                    method++
+                    return
+                }
                 state = VoiceState.Error
                 message = when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "沒聽清楚，再說一次"
@@ -164,9 +224,9 @@ fun VoiceSheet(
         })
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-TW")
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, current.language)
             .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, current.offline)
             .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
         sr.startListening(intent)
@@ -215,7 +275,11 @@ fun VoiceSheet(
                         VoiceState.Listening -> recognizer?.stopListening()
                         VoiceState.NoPermission -> permission.launch(Manifest.permission.RECORD_AUDIO)
                         VoiceState.Unavailable -> onType?.invoke() ?: onDismiss()
-                        VoiceState.Error -> attempt++
+                        VoiceState.Error -> if (method >= attempts.size) {
+                            if (!useSystemVoice()) state = VoiceState.Unavailable
+                        } else {
+                            attempt++
+                        }
                     }
                 },
             )
