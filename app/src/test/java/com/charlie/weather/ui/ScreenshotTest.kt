@@ -370,6 +370,7 @@ class ScreenshotTest {
                     remainingMinutes = 21.0,
                     offRouteM = 3.0,
                 ),
+                voice = true,
                 cameraLimit = 50,
                 ahead = listOf(
                     com.charlie.weather.data.AheadItem(com.charlie.weather.data.AheadKind.CAMERA, 0.42, "測速照相", "速限 50"),

@@ -22,6 +22,10 @@ data class NavInstruction(
     val remainingMinutes: Double,
     /** 離路線多遠（公尺），用來判斷要不要重新規劃 */
     val offRouteM: Double,
+    /** 下一個轉彎在路線上的第幾個點，用來分辨是不是同一個轉彎 */
+    val turnIndex: Int = -1,
+    /** 下一個轉彎到再下一個多少公尺 */
+    val thenDistanceM: Double? = null,
 )
 
 /** 目前位置投影到導航路線上的結果 */
@@ -80,6 +84,8 @@ object NavGuide {
             remainingM = (route.lengthM - at.alongM).coerceAtLeast(0.0),
             remainingMinutes = if (route.lengthM > 0) route.durationMinutes * ((route.lengthM - at.alongM) / route.lengthM).coerceIn(0.0, 1.0) else 0.0,
             offRouteM = at.offRouteM,
+            turnIndex = next.beginIndex,
+            thenDistanceM = after?.let { cum[it.beginIndex.coerceIn(cum.indices)] - nextAt },
         )
     }
 

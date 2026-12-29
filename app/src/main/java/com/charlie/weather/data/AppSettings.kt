@@ -200,7 +200,7 @@ class AppSettings(context: Context) {
         get() = prefs.getStringSet("share_privacy_excluded", emptySet()).orEmpty()
         set(value) = prefs.edit().putStringSet("share_privacy_excluded", value).apply()
 
-    /** 騎乘中與行車提醒用語音播報測速照相與前方降雨 */
+    /** 導航與直接出發用語音播報轉彎、測速照相與前方降雨 */
     var voiceAlerts: Boolean
         get() = prefs.getBoolean("voice_alerts", true)
         set(value) = prefs.edit().putBoolean("voice_alerts", value).apply()

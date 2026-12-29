@@ -59,6 +59,8 @@ import com.charlie.weather.data.RouteSource
 import com.charlie.weather.data.RoutePath
 import com.charlie.weather.data.RouteMatch
 import com.charlie.weather.data.NavInstruction
+import com.charlie.weather.data.Weather
+import com.charlie.weather.data.NavVoice
 import com.charlie.weather.data.NavRoute
 import com.charlie.weather.data.Valhalla
 import com.charlie.weather.data.RideTracker
@@ -211,6 +213,12 @@ class RideService : Service() {
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var ttsFailed = false
+    /** 語音引擎還沒準備好時先留著的最後一句 */
+    private var pendingSpeech: String? = null
+    private val navVoice = NavVoice()
+    /** 「我的位置」的快取預報；直接出發和導航在附近時都用它的氣溫，才不會同一地點兩個數字 */
+    private var localWeather: Pair<LatLon, Weather>? = null
 
     private val repository get() = WeatherRepository.get(this)
 
@@ -235,6 +243,10 @@ class RideService : Service() {
             }
             ACTION_PAUSE -> {
                 if (loops == null) stopSelf() else pause()
+                return START_NOT_STICKY
+            }
+            ACTION_VOICE -> {
+                if (loops == null) stopSelf() else setVoice(intent.getBooleanExtra(EXTRA_VOICE_ON, true))
                 return START_NOT_STICKY
             }
             ACTION_RESUME -> {
@@ -298,6 +310,7 @@ class RideService : Service() {
         weatherAlongJob?.cancel()
         lastWeatherAlongAt = 0L
         navInstruction = null
+        navVoice.reset()
         navNote = null
         offRouteFixes = 0
         lastBearing = null
@@ -430,6 +443,7 @@ class RideService : Service() {
     private suspend fun refreshLoop() {
         var lastRadar = 0L
         while (scope.isActive) {
+            repository.primaryCity()?.let { city -> repository.cached(city)?.let { localWeather = LatLon(city.latitude, city.longitude) to it } }
             if (route != null && System.currentTimeMillis() - lastRadar >= RADAR_MS) {
                 val radar = withContext(Dispatchers.IO) { repository.nowcast() }
                 route = route?.copy(nowcast = radar ?: route?.nowcast)
@@ -957,6 +971,7 @@ class RideService : Service() {
             rainLines = rainLines.takeIf { route != null }.orEmpty(),
             traffic = traffic,
             markers = markers(),
+            voice = settings.voiceAlerts.takeUnless { recordOnly },
             trafficNote = trafficNote,
             radar = currentRadar(),
             nearbyRain = nearbyRain(),
@@ -975,6 +990,8 @@ class RideService : Service() {
             val via = if (navRoute == null) data.via.map { LatLon(it.latitude, it.longitude) } else emptyList()
             val planned = Valhalla.route(from, to, data.mode, via, heading)
             if (planned != null) {
+                speak(if (navRoute == null) NavVoice.start(planned) else "已重新規劃路線")
+                navVoice.reset()
                 navRoute = planned
                 navNote = null
                 // 路況是畫在舊路線上的，先清掉再照新路線重算
@@ -1037,6 +1054,10 @@ class RideService : Service() {
         navInstruction = instruction
         val accurate = !location.hasAccuracy() || location.accuracy <= REROUTE_ACCURACY_M
         if (instruction != null && accurate && instruction.offRouteM > NavGuide.OFF_ROUTE_M) offRouteFixes++ else if (accurate) offRouteFixes = 0
+        val mode = route?.mode
+        if (instruction != null && mode != null && accurate && !paused && instruction.offRouteM <= NavGuide.OFF_ROUTE_M) {
+            navVoice.next(instruction, mode, speedKmh())?.let(::speak)
+        }
         val now = System.currentTimeMillis()
         if (offRouteFixes >= REROUTE_FIXES && now - lastRerouteAt >= REROUTE_MS && navJob?.isActive != true) {
             planNav(LatLon(location.latitude, location.longitude), lastBearing, "重新規劃路線…")
@@ -1052,17 +1073,20 @@ class RideService : Service() {
         journeys.appendWeather(weatherSamples.last())
     }
 
-    /** 有路線時所在位置的天氣：路線上下一個點的預報，加上這個位置的雷達 */
+    /** 有路線時所在位置的天氣：離「我的位置」近時用它的預報，否則用路線上最近的點；雨量用這個位置的雷達 */
     private fun routeWeather(data: RouteData, fraction: Double, location: Location, now: LocalDateTime): WeatherSample? {
-        val stop = RideTracker.ahead(data, fraction, now).stops.firstOrNull() ?: return null
+        val stop = RideTracker.whole(data, fraction, now).stops.minByOrNull { kotlin.math.abs(it.point.fraction - fraction) } ?: return null
+        val here = LatLon(location.latitude, location.longitude)
+        val hour = localWeather?.takeIf { Geo.distanceM(it.first, here) <= LOCAL_WEATHER_M }
+            ?.second?.hourly?.lastOrNull { !it.time.isAfter(now) } ?: stop.hour
         val radarMm = data.nowcast?.takeIf { it.covers(now, now) }?.at(location.latitude, location.longitude)
         val mm = radarMm ?: stop.nowcastMm ?: stop.hour?.precipitation
         val wet = if (radarMm != null) stop.rainingNow || radarMm >= RainNowcast.WET_MM else stop.wet
         return WeatherSample(
             time = System.currentTimeMillis(),
             position = LatLon(location.latitude, location.longitude),
-            temperature = stop.hour?.temperature,
-            weatherCode = stop.hour?.weatherCode,
+            temperature = hour?.temperature,
+            weatherCode = hour?.weatherCode,
             rainMm = mm,
             wet = wet,
             place = stop.place,
@@ -1162,7 +1186,11 @@ class RideService : Service() {
         if (tts != null) return
         tts = TextToSpeech(this) { status ->
             val engine = tts ?: return@TextToSpeech
-            if (status != TextToSpeech.SUCCESS) return@TextToSpeech
+            if (status != TextToSpeech.SUCCESS) {
+                ttsFailed = true
+                if (pendingSpeech == VOICE_ON) voiceUnavailable()
+                return@TextToSpeech
+            }
             if (engine.setLanguage(Locale.TAIWAN) < TextToSpeech.LANG_AVAILABLE) engine.setLanguage(Locale.CHINESE)
             engine.setAudioAttributes(speechAttributes)
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -1173,7 +1201,33 @@ class RideService : Service() {
                 override fun onError(utteranceId: String?) = utteranceEnded()
             })
             ttsReady = true
+            pendingSpeech?.let(::speak)
+            pendingSpeech = null
         }
+    }
+
+    private fun voiceUnavailable() {
+        android.widget.Toast.makeText(this, "這支手機沒有可用的語音引擎，無法播報", android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    /** 靜音或打開語音；靜音時正在說的也馬上停 */
+    private fun setVoice(on: Boolean) {
+        settings.voiceAlerts = on
+        if (on) {
+            if (ttsFailed) {
+                // 可能剛裝好語音引擎，再試一次
+                tts?.shutdown()
+                tts = null
+                ttsFailed = false
+            }
+            speak(VOICE_ON)
+        } else {
+            pendingSpeech = null
+            tts?.stop()
+            speaking = 0
+            audioManager?.abandonAudioFocusRequest(speechFocus)
+        }
+        _live.update { it?.copy(voice = on.takeUnless { recordOnly }) }
     }
 
     private val audioManager by lazy { getSystemService(AudioManager::class.java) }
@@ -1196,7 +1250,12 @@ class RideService : Service() {
     }
 
     private fun speak(text: String) {
-        if (!ttsReady || !settings.voiceAlerts) return
+        if (!settings.voiceAlerts) return
+        if (!ttsReady) {
+            pendingSpeech = text
+            initSpeech()
+            return
+        }
         // 先要音訊焦點：導航語音、音樂會暫時降低音量，不會跟提醒同時大聲講；講完再還回去
         audioManager?.requestAudioFocus(speechFocus)
         speaking++
@@ -1315,10 +1374,15 @@ class RideService : Service() {
     }
 
     companion object {
+        private const val VOICE_ON = "語音已開啟"
         private const val ACTION_STOP = "com.charlie.weather.ride.STOP"
         private const val ACTION_REPORT = "com.charlie.weather.ride.REPORT"
         private const val ACTION_PAUSE = "com.charlie.weather.ride.PAUSE"
         private const val ACTION_RESUME = "com.charlie.weather.ride.RESUME"
+        private const val ACTION_VOICE = "com.charlie.weather.ride.VOICE"
+        private const val EXTRA_VOICE_ON = "voice_on"
+        /** 「我的位置」離目前位置這麼近（公尺）才用它的氣溫 */
+        private const val LOCAL_WEATHER_M = 3_000.0
         private const val ID_ONGOING = 5001
         private const val ID_ALERT = 5002
         private const val ID_CAMERA = 5003
@@ -1476,6 +1540,11 @@ class RideService : Service() {
 
         fun resume(context: Context) {
             context.startService(Intent(context, RideService::class.java).setAction(ACTION_RESUME))
+        }
+
+        /** 導航畫面的靜音按鈕：和出門設定的「語音播報」是同一個開關 */
+        fun setVoice(context: Context, on: Boolean) {
+            context.startService(Intent(context, RideService::class.java).setAction(ACTION_VOICE).putExtra(EXTRA_VOICE_ON, on))
         }
 
         /** 活動偵測說開始移動了（服務在前景，可以從背景呼叫） */

@@ -707,6 +707,7 @@ fun WeatherApp(
                         keepScreenOn = remember(settingsVersion) { AppSettings(context).keepScreenOnRiding },
                         onPause = { RideService.pause(context) },
                         onResume = { RideService.resume(context) },
+                        onVoice = { on -> RideService.setVoice(context, on) },
                     )
                 }
             }

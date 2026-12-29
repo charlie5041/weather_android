@@ -208,6 +208,8 @@ fun RideScreen(
     /** 記錄足跡時才有：暫停與繼續 */
     onPause: (() -> Unit)? = null,
     onResume: (() -> Unit)? = null,
+    /** 開關語音提示 */
+    onVoice: (Boolean) -> Unit = {},
     clock: () -> Long = System::currentTimeMillis,
     /** 截圖測試裡沒有地圖引擎，只畫底色 */
     showMap: Boolean = true,
@@ -293,9 +295,10 @@ fun RideScreen(
                     } else {
                         AheadCard("沿路前方", live.title, live.detail, colors, Modifier.weight(1f))
                     }
-                    live.weather?.let {
-                        Spacer(Modifier.width(10.dp))
-                        WeatherChip(it, night, colors, onRainView)
+                    Spacer(Modifier.width(10.dp))
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        live.weather?.let { WeatherChip(it, night, colors, onRainView) }
+                        live.voice?.let { VoiceButton(it, colors) { onVoice(!it) } }
                     }
                 }
             } else {
@@ -316,6 +319,7 @@ fun RideScreen(
                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         SpeedChip(live.speedKmh(now), live.cameraLimit.takeIf { live.camera != null }, colors)
                         live.weather?.let { WeatherChip(it, night, colors, onRainView) }
+                        live.voice?.let { VoiceButton(it, colors) { onVoice(!it) } }
                     }
                 }
                 live.camera?.let { CameraStrip(it, Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))) }
@@ -438,6 +442,42 @@ private fun TurnCard(nav: NavInstruction, speed: Int?, camera: String?, limit: I
             }
         }
         camera?.let { CameraStrip(it, Modifier.fillMaxWidth()) }
+    }
+}
+
+/** 語音開關：喇叭有聲波是開著，打叉是靜音 */
+@Composable
+private fun VoiceButton(on: Boolean, colors: RideColors, onClick: () -> Unit) {
+    val ink = if (on) colors.ink else colors.ink2
+    Box(
+        Modifier.size(52.dp).shadow(4.dp, CircleShape).clip(CircleShape).background(colors.glass)
+            .clickable(role = Role.Button, onClickLabel = if (on) "靜音" else "開啟語音", onClick = onClick)
+            .semantics { contentDescription = if (on) "語音提示開著" else "語音提示已靜音" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(26.dp)) {
+            val w = size.width
+            val h = size.height
+            val speaker = Path().apply {
+                moveTo(w * 0.08f, h * 0.36f)
+                lineTo(w * 0.26f, h * 0.36f)
+                lineTo(w * 0.5f, h * 0.14f)
+                lineTo(w * 0.5f, h * 0.86f)
+                lineTo(w * 0.26f, h * 0.64f)
+                lineTo(w * 0.08f, h * 0.64f)
+                close()
+            }
+            drawPath(speaker, ink)
+            val stroke = Stroke(width = w * 0.09f, cap = StrokeCap.Round)
+            if (on) {
+                listOf(0.16f, 0.34f).forEach { r ->
+                    drawArc(ink, -45f, 90f, false, topLeft = Offset(w * (0.54f - r), h * (0.5f - r)), size = Size(w * r * 2, h * r * 2), style = stroke)
+                }
+            } else {
+                drawLine(ink, Offset(w * 0.64f, h * 0.38f), Offset(w * 0.9f, h * 0.64f), strokeWidth = w * 0.09f, cap = StrokeCap.Round)
+                drawLine(ink, Offset(w * 0.9f, h * 0.38f), Offset(w * 0.64f, h * 0.64f), strokeWidth = w * 0.09f, cap = StrokeCap.Round)
+            }
+        }
     }
 }
 

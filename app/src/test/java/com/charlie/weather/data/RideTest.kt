@@ -115,4 +115,22 @@ class RideTest {
         val text = RideTracker.status(data, RideTracker.progress(path, LatLon(25.0, 121.5)), now, instruction = nav).text
         assertEquals("還有 15.5 公里，約 07:29 抵達", text)
     }
+
+    @Test
+    fun severalJamsAreListedWithoutPushingOutCameras() {
+        val points = RoutePlanner.sample(path)
+        val data = RouteData(home, work, TravelMode.CAR, path, points, points.map { weather(0, 0, 0) })
+        val nav = NavAlong(NavRoute(path.points, emptyList(), 11.1, 60.0, TravelMode.CAR), 0.0)
+        val jams = listOf(1_000.0, 3_000.0, 5_000.0).map { RouteTraffic(path.points, TrafficLevel.JAM, it, it + 500, 2.0) }
+        val whole = RideTracker.whole(data, 0.0, now)
+        val plain = RideAhead.items(whole, 0.0, emptyList(), now, nav = nav, traffic = jams)
+        assertEquals(listOf(1.0, 3.0, 5.0), plain.filter { it.kind == AheadKind.JAM }.map { it.km })
+        val cameras = listOf(6.0, 7.0).map {
+            RouteCamera(SpeedCamera(LatLon(25.0 + it / 111, 121.5), "測試路", 50, null), it / 11.1, it)
+        }
+        val full = RideAhead.items(whole, 0.0, cameras, now, nav = nav, traffic = jams)
+        assertEquals(RideAhead.MAX_ITEMS, full.size)
+        assertEquals(2, full.count { it.kind == AheadKind.CAMERA })
+        assertEquals(AheadKind.ARRIVE, full.last().kind)
+    }
 }

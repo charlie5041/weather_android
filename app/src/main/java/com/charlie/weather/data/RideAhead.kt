@@ -30,6 +30,7 @@ data class RideMarker(val kind: AheadKind, val position: LatLon, val text: Strin
 object RideAhead {
     /** 清單最多幾項（抵達一定在最後） */
     const val MAX_ITEMS = 5
+    private const val MAX_JAMS = 3
 
     /** 預報取樣點離導航路線超過這麼遠（公尺）就不換算到導航路線上，照原本的距離 */
     private const val OFF_NAV_M = 3_000.0
@@ -69,8 +70,8 @@ object RideAhead {
             )
         }
         if (nav != null) {
-            // 第一段還沒走完的壅塞；快走完的不說
-            traffic.firstOrNull { it.level == TrafficLevel.JAM && it.toM > nav.alongM + 50 }?.let { jam ->
+            // 還沒走完的壅塞，最近的 [MAX_JAMS] 段；快走完的不說
+            traffic.filter { it.level == TrafficLevel.JAM && it.toM > nav.alongM + 50 }.take(MAX_JAMS).forEach { jam ->
                 val inside = jam.fromM <= nav.alongM
                 val delay = TrafficArea.delayAhead(listOf(jam), nav.alongM).roundToInt()
                 val length = (jam.toM - maxOf(jam.fromM, nav.alongM)) / 1000
@@ -128,7 +129,12 @@ object RideAhead {
         }
         val arrival = nav?.let { now.plusSeconds((it.route.durationMinutes * 60 * (remaining * 1000 / it.route.lengthM.coerceAtLeast(1.0))).toLong()) }
             ?: now.plusSeconds((data.path.durationMinutes * 60 * (1 - fraction)).toLong())
-        val others = list.filter { it.km < remaining }.sortedBy { it.km }.take(MAX_ITEMS - 1)
+        val others = list.filter { it.km < remaining }.sortedBy { it.km }.toMutableList()
+        // 放不下時先拿掉比較遠的壅塞，但至少留最近的一段；測速和雨不要被壅塞擠掉
+        while (others.size > MAX_ITEMS - 1) {
+            val jams = others.count { it.kind == AheadKind.JAM }
+            others.removeAt(if (jams > 1) others.indexOfLast { it.kind == AheadKind.JAM } else others.lastIndex)
+        }
         return others + AheadItem(
             AheadKind.ARRIVE,
             remaining,

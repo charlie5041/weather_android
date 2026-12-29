@@ -79,6 +79,8 @@ data class LiveRide(
     val traffic: List<TrafficSegment> = emptyList(),
     /** 地圖上的標示：測速點、壅塞、下雨 */
     val markers: List<RideMarker> = emptyList(),
+    /** 語音提示開著嗎；單純記錄足跡時沒有語音，為 null（不顯示按鈕） */
+    val voice: Boolean? = null,
     /** 沒有路況時的原因（沒金鑰、查詢失敗、額度用完、這附近沒資料）；有路況時為 null */
     val trafficNote: String? = null,
     /** 現在仍有效的雷達雨量（未來 1 小時），畫在地圖上 */

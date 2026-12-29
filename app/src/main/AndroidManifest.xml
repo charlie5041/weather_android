@@ -16,10 +16,13 @@
     <!-- 出門頁用說的輸入起點和目的地（第一次按麥克風才詢問） -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
-    <!-- Android 11 起要宣告才看得到系統的語音辨識服務 -->
+    <!-- Android 11 起要宣告才看得到系統的語音辨識與文字轉語音服務 -->
     <queries>
         <intent>
             <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
     </queries>
 
