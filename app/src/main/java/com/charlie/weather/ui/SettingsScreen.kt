@@ -447,6 +447,8 @@ fun SettingsScreen(
                 }
             }
 
+            if (OfflineVoice.supported(context)) OfflineVoiceSection()
+
             SectionTitle("進階")
             Section {
                 ChoiceRow("沿路天氣取樣間距（公里）", RoutePlanner.STEP_OPTIONS, routeStep, { it.toString() }) {
@@ -653,5 +655,59 @@ private fun MyPlacesSection(
             color = Palette.Ink2,
             fontSize = 13.sp,
         )
+    }
+}
+
+/** 出門頁語音輸入的離線辨識：查狀態、下載語言模型（Android 13 以上且手機有離線辨識服務才顯示） */
+@Composable
+private fun OfflineVoiceSection() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val context = LocalContext.current
+    val settings = remember { AppSettings(context) }
+    var status by remember { mutableStateOf(OfflineVoice.Status.Checking) }
+    var language by remember { mutableStateOf<String?>(null) }
+    var progress by remember { mutableIntStateOf(-1) }
+    fun refresh() {
+        OfflineVoice.check(context) { s, lang ->
+            // 下載中途回到這頁時，別被「排入下載」蓋掉進度
+            if (!(status == OfflineVoice.Status.Downloading && progress >= 0 && s != OfflineVoice.Status.Installed)) status = s
+            language = lang
+            settings.offlineVoiceLanguage = if (s == OfflineVoice.Status.Installed) lang else null
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refresh() }
+
+    SectionTitle("語音輸入")
+    Section {
+        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("離線語音辨識", color = Palette.Ink, fontSize = 17.sp)
+                Text(
+                    when (status) {
+                        OfflineVoice.Status.Checking -> "檢查中…"
+                        OfflineVoice.Status.Installed -> "已下載，用說的輸入地點不需要網路"
+                        OfflineVoice.Status.Available -> "下載台灣華語語言模型後，用說的輸入地點不需要網路；沒下載時會上網辨識"
+                        OfflineVoice.Status.Downloading -> if (progress >= 0) "下載中 $progress%" else "已排入下載，完成後回到這頁會更新"
+                        OfflineVoice.Status.Unsupported -> "這支手機的離線辨識不支援台灣華語，語音輸入會上網辨識"
+                        OfflineVoice.Status.Failed -> "下載失敗，請確認網路後再試一次"
+                    },
+                    color = Palette.Ink2,
+                    fontSize = 13.sp,
+                )
+            }
+            val lang = language
+            if (lang != null && (status == OfflineVoice.Status.Available || status == OfflineVoice.Status.Failed)) {
+                TextButton(onClick = {
+                    status = OfflineVoice.Status.Downloading
+                    progress = -1
+                    OfflineVoice.download(context, lang, progress = { progress = it }) { result ->
+                        status = result
+                        if (result == OfflineVoice.Status.Installed) settings.offlineVoiceLanguage = lang
+                    }
+                }) {
+                    Text("下載", color = Accent, fontSize = 16.sp)
+                }
+            }
+        }
     }
 }
