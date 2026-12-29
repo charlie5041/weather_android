@@ -191,6 +191,8 @@ class RideService : Service() {
 
     /** 行車提醒記錄足跡時用的雷達短時預報（騎乘中用路線資料裡的） */
     private var driveRadar: RainNowcast? = null
+    /** 雷達查過一次了（不論有沒有拿到）；還沒查完前不顯示預報的雨量數字 */
+    private var driveRadarTried = false
 
     /** 目前位置的天氣，畫面顯示用 */
     private var nowWeather: NowWeather? = null
@@ -435,6 +437,9 @@ class RideService : Service() {
             } else if (route == null && (recording || drive) && System.currentTimeMillis() - lastRadar >= RADAR_MS) {
                 driveRadar = withContext(Dispatchers.IO) { repository.nowcast() } ?: driveRadar
                 lastRadar = System.currentTimeMillis()
+                driveRadarTried = true
+                // 雷達到了就馬上重算目前雨量，不要和附近的雨、導航畫面說的不一樣
+                if (!paused) sampleDriveWeather()
             }
             // 暫停中不定位，也不自動結束；能自動繼續時，停下來改成自動暫停而不是結束
             val still = System.currentTimeMillis() - movedAt
@@ -552,6 +557,7 @@ class RideService : Service() {
         climb = ClimbCounter()
         weatherSamples.clear()
         driveRadar = null
+        driveRadarTried = false
         nowWeather = null
         recordJob = scope.launch {
             withContext(Dispatchers.IO) { journeys.begin() }
@@ -1082,7 +1088,7 @@ class RideService : Service() {
                 nowWeather = NowWeather(
                     temperature = cachedHour?.temperature,
                     weatherCode = cachedHour?.weatherCode,
-                    rainMm = mmNow ?: cachedHour?.precipitation,
+                    rainMm = mmNow ?: cachedHour?.precipitation?.takeIf { driveRadarTried },
                     wet = if (mmNow != null) mmNow >= RainNowcast.WET_MM else cachedHour?.let(Commute::isWet) == true,
                 )
                 _live.update { it?.copy(weather = nowWeather, radar = currentRadar(), nearbyRain = nearbyRain()) }

@@ -420,11 +420,20 @@ object TrafficArea {
         if (length <= 0) 0.0 else t.delayMinutes * ((t.toM - alongM) / length).coerceIn(0.0, 1.0)
     }
 
-    /** 從最短的開始，短於 [minKm] 的段併進旁邊比較長的那段 */
+    /**
+     * 從最短的開始，把太短的段併進旁邊比較長的那段：車多短於 [minKm]、壅塞短於 [JAM_MIN_KM]。
+     * 壅塞再短也常是眼前要遇到的，所以只併掉比對誤差造成的碎段。
+     * 沒有顏色的段（順暢或沒資料）只有夾在兩段有顏色的中間才補起來，頭尾的不會被塗成壅塞。
+     */
     private fun mergeShort(runs: MutableList<Run>, minKm: Double) {
         while (runs.size > 1) {
-            val i = runs.indices.minBy { runs[it].km }
-            if (runs[i].km >= minKm) return
+            val i = runs.indices.filter { k ->
+                when (runs[k].level) {
+                    TrafficLevel.JAM -> runs[k].km < JAM_MIN_KM
+                    null -> k in 1 until runs.lastIndex && runs[k].km < SHORT_MIN_KM
+                    else -> runs[k].km < minKm
+                }
+            }.minByOrNull { runs[it].km } ?: return
             val before = runs.getOrNull(i - 1)
             val after = runs.getOrNull(i + 1)
             val level = if (after == null || (before != null && before.km >= after.km)) before!!.level else after.level
@@ -472,5 +481,6 @@ object TrafficArea {
     /** 短於路線總長的 1.5%（150～500 公尺）就併掉 */
     private const val SHORT_SHARE = 0.015
     private const val SHORT_MIN_KM = 0.15
+    private const val JAM_MIN_KM = 0.06
     private const val SHORT_MAX_KM = 0.5
 }
