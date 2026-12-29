@@ -41,8 +41,8 @@ rm -f "$out"
 echo "::add-mask::$token"
 echo "TDX 登入成功"
 
-# 即時路況有沒有在更新（省道曾經整份停在前一天）。免費會員每分鐘只能查幾次（實測第 6 次回 429），所以只查三份
-for path in Live/City/Taipei Live/Freeway Live/Highway; do
+# 省道即時路況有沒有在更新（曾經整份停在前一天）。這把金鑰每分鐘只能查 5 次，和手機共用，所以只查一份
+for path in Live/Highway; do
   echo "== $path"
   curl -sS -m 30 --compressed -H "Authorization: Bearer $token" "$BASE/$path?\$format=JSON&\$select=SectionID,CongestionLevel,DataCollectTime" | jq -c '[.. | objects | select(has("SectionID"))] | {n: length, hours: (group_by(.DataCollectTime[0:13]) | map([.[0].DataCollectTime[0:13], length]) | .[-6:])}'
 done
