@@ -41,13 +41,10 @@ rm -f "$out"
 echo "::add-mask::$token"
 echo "TDX 登入成功"
 
-# 免費會員每分鐘只能查幾次（實測第 6 次回 429），所以這裡只查一點點
-for path in CongestionLevel/City/Taipei CongestionLevel/Freeway CongestionLevel/Highway; do
-  echo "== $path"
-  curl -sS -m 30 --compressed -H "Authorization: Bearer $token" "$BASE/$path?\$format=JSON" | jq -c '.. | objects | select(has("Levels")) | {CongestionLevelID, CongestionLevelName, Levels: [.Levels[] | del(.LevelDescription)]}' | cut -c1-900 | head -12
-done
-for path in Live/City/Taipei Live/Highway; do
-  echo "== $path"
-  curl -sS -m 30 --compressed -H "Authorization: Bearer $token" "$BASE/$path?\$format=JSON&\$select=SectionID,CongestionLevel,DataCollectTime" | jq -c '[.. | objects | select(has("SectionID"))] | {n: length, first: .[0], hours: (group_by(.DataCollectTime[0:13]) | map([.[0].DataCollectTime[0:13], length]) | .[-6:])}'
+# 免費會員每分鐘只能查幾次（實測第 6 次回 429），所以每次隔 15 秒
+for city in Keelung Taoyuan Taichung Tainan Kaohsiung YilanCounty MiaoliCounty ChanghuaCounty YunlinCounty PingtungCounty; do
+  echo "== $city"
+  curl -sS -m 30 --compressed -H "Authorization: Bearer $token" "$BASE/CongestionLevel/City/$city?\$format=JSON" | jq -c '[.. | objects | select(has("Levels")) | {id: .CongestionLevelID, name: .CongestionLevelName, l: [.Levels[] | [.Level, .LevelName, .LowValue]]}] | .[:4][]' | cut -c1-500
+  sleep 15
 done
 exit 0
