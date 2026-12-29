@@ -209,6 +209,11 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean("asked_notification_permission", false)
         set(value) = prefs.edit().putBoolean("asked_notification_permission", value).apply()
 
+    /** 用過出門頁的語音輸入；用過就不再顯示搜尋框下的提示 */
+    var usedVoiceRoute: Boolean
+        get() = prefs.getBoolean("used_voice_route", false)
+        set(value) = prefs.edit().putBoolean("used_voice_route", value).apply()
+
     // ---- 通知去重 ----
 
     fun lastRainNotifiedAt(cityId: String): Long = prefs.getLong("last_rain_notified_at_$cityId", 0)

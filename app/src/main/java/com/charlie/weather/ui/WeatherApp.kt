@@ -63,6 +63,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -130,6 +131,9 @@ fun WeatherApp(
     // 設定頁不管是按左上返回、手勢返回或跳到別頁關掉，都重新讀設定（直接出發的說明文字、騎乘中畫面等）
     LaunchedEffect(showSettings) { if (!showSettings) settingsVersion++ }
     var routeRequest by remember { mutableStateOf<RouteRequest?>(null) }
+    // 出門頁的語音輸入面板
+    var voiceOpen by remember { mutableStateOf(false) }
+    var voiceHint by remember { mutableStateOf(!AppSettings(context).usedVoiceRoute) }
     var lastRouteRequest by remember { mutableStateOf<RouteRequest?>(null) }
     LaunchedEffect(routeRequest) { routeRequest?.let { lastRouteRequest = it } }
     val context = LocalContext.current
@@ -243,6 +247,18 @@ fun WeatherApp(
     }
     val pagerState = rememberPagerState { cities.size }
     val scope = rememberCoroutineScope()
+
+    /** 用說的查沿路天氣：把聽到的句子對應到地點後打開沿路天氣頁（「重說」也走這裡） */
+    fun openVoiceRoute(heard: String) {
+        scope.launch {
+            val request = vm.voiceRoute(heard)
+            if (request == null) {
+                Toast.makeText(context, "沒聽出要去哪裡，再說一次或改用打字", Toast.LENGTH_SHORT).show()
+            } else {
+                routeRequest = request
+            }
+        }
+    }
     // 刪掉的足跡先進「最近刪除」（30 天內可完整還原）；剛刪的這一筆底部另外給 5 秒「復原」
     var justDeleted by remember { mutableStateOf<Journey?>(null) }
     LaunchedEffect(justDeleted) {
@@ -334,8 +350,23 @@ fun WeatherApp(
     }
 
     AppTheme {
-        Box(Modifier.fillMaxSize().background(Palette.PageBottom)) {
+        Box(Modifier.fillMaxSize().background(Palette.PageBottom).then(if (voiceOpen) Modifier.blur(16.dp) else Modifier)) {
             AuroraBackground()
+            if (voiceOpen) {
+                // 面板是獨立視窗，不會跟著背景一起模糊
+                VoiceSheet(
+                    examples = RouteVoiceExamples,
+                    onResult = { text ->
+                        voiceOpen = false
+                        openVoiceRoute(text)
+                    },
+                    onDismiss = { voiceOpen = false },
+                    onType = {
+                        voiceOpen = false
+                        routeRequest = RouteRequest(cities.firstOrNull(), null, mode = vm.lastRoute()?.mode ?: AppSettings(context).defaultTravelMode)
+                    },
+                )
+            }
             if (cities.isEmpty()) {
                 WeatherBackground(1, true)
                 CircularProgressIndicator(color = Palette.Primary, modifier = Modifier.align(Alignment.Center))
@@ -373,6 +404,14 @@ fun WeatherApp(
                         onNewRoute = {
                             routeRequest = RouteRequest(cities.firstOrNull(), null, mode = vm.lastRoute()?.mode ?: AppSettings(context).defaultTravelMode)
                         },
+                        onVoice = {
+                            voiceOpen = true
+                            if (voiceHint) {
+                                voiceHint = false
+                                AppSettings(context).usedVoiceRoute = true
+                            }
+                        },
+                        voiceHint = voiceHint,
                         onOpen = { route, departure -> openFavorite(route, departure) },
                         onCreateCommute = { (home, work) -> vm.createCommuteRoutes(home, work) },
                         onStartRide = ::startRide,
@@ -576,6 +615,7 @@ fun WeatherApp(
                             } else {
                                 null
                             },
+                            onVoice = ::openVoiceRoute,
                             onClose = { routeRequest = null },
                         )
                     }

@@ -66,6 +66,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -155,6 +156,11 @@ data class RouteRequest(
     val via: List<City> = emptyList(),
     /** 查到沿路天氣後直接開始騎乘中模式（從通知的「開始騎乘」開啟） */
     val autoStartRide: Boolean = false,
+    /** 用說的開啟：聽到的句子（畫面上方顯示，可以重說） */
+    val heard: String? = null,
+    /** 說了但地址搜尋有好幾個或找不到的起點／終點：打開搜尋讓人選 */
+    val fromQuery: String? = null,
+    val toQuery: String? = null,
 )
 
 /**
@@ -186,6 +192,8 @@ fun RouteScreen(
     onReportCamera: (() -> Unit)? = null,
     /** 開 Google 地圖導航並開始騎乘；null 時不顯示按鈕 */
     onNavigate: ((RouteData) -> Unit)? = null,
+    /** 用說的重新輸入（「重說」）；聽到的句子交給上層重新對應地點 */
+    onVoice: ((String) -> Unit)? = null,
     onClose: () -> Unit,
 ) {
     val openedAt = remember { LocalDateTime.now().truncatedTo(ChronoUnit.MINUTES) }
@@ -194,7 +202,20 @@ fun RouteScreen(
     var via by remember { mutableStateOf(request.via) }
     var mode by remember { mutableStateOf(request.mode ?: TravelMode.SCOOTER) }
     var departure by remember { mutableStateOf(request.departure ?: openedAt) }
-    var editing by remember { mutableStateOf<Endpoint?>(if (request.from != null && request.to == null) Endpoint.TO else null) }
+    var editing by remember {
+        mutableStateOf(
+            when {
+                request.fromQuery != null && request.from == null -> Endpoint.FROM
+                request.toQuery != null && request.to == null -> Endpoint.TO
+                request.from != null && request.to == null -> Endpoint.TO
+                else -> null
+            },
+        )
+    }
+    // 用說的、還沒選的起點／終點文字；選過就清掉，之後手動打開搜尋不再帶入
+    var fromQuery by remember { mutableStateOf(request.fromQuery) }
+    var toQuery by remember { mutableStateOf(request.toQuery) }
+    var voiceOpen by remember { mutableStateOf(false) }
     var routes by remember { mutableStateOf<List<RouteData>?>(null) }
     var selected by remember { mutableIntStateOf(0) }
     // 「抵達時間」模式：使用者指定幾點要到，出發時間依各路線的行車時間往回推
@@ -252,8 +273,18 @@ fun RouteScreen(
 
     val endpoint = editing
     if (endpoint != null) {
+        val spokenQuery = if (endpoint == Endpoint.FROM) fromQuery else toQuery
         EndpointSearch(
-            title = if (endpoint == Endpoint.FROM) "選擇起點" else "選擇終點",
+            title = when {
+                spokenQuery != null && endpoint == Endpoint.FROM -> "從哪裡出發？"
+                spokenQuery != null -> "要去哪一個？"
+                endpoint == Endpoint.FROM -> "選擇起點"
+                else -> "選擇終點"
+            },
+            initialQuery = spokenQuery,
+            heard = request.heard.takeIf { spokenQuery != null },
+            onRetell = onVoice?.let { { voiceOpen = true } },
+            blurred = voiceOpen,
             places = places,
             recent = recentPlaces,
             onRemember = onRememberPlace,
@@ -261,13 +292,19 @@ fun RouteScreen(
             onSearch = onSearch,
             onUseCurrentLocation = onUseCurrentLocation,
             onPick = { city ->
-                if (endpoint == Endpoint.FROM) from = city else to = city
+                if (endpoint == Endpoint.FROM) {
+                    from = city
+                    fromQuery = null
+                } else {
+                    to = city
+                    toQuery = null
+                }
                 editing = if (endpoint == Endpoint.FROM && to == null) Endpoint.TO else null
             },
             onClose = { editing = null },
         )
     } else {
-        Column(Modifier.fillMaxSize().aurora().statusBarsPadding().navigationBarsPadding()) {
+        Column(Modifier.fillMaxSize().aurora().then(if (voiceOpen) Modifier.blur(16.dp) else Modifier).statusBarsPadding().navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.width(96.dp)) {
                     TextButton(onClick = onClose) { Text("完成", color = Accent, fontSize = 17.sp) }
@@ -305,6 +342,9 @@ fun RouteScreen(
                 Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                request.heard?.let { heard ->
+                    HeardBanner(heard, onRetell = onVoice?.let { { voiceOpen = true } })
+                }
                 if (editInputs || from == null || to == null) {
                     Panel {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -496,6 +536,42 @@ fun RouteScreen(
                 departure = time
                 anchor = time
             }
+        }
+    }
+
+    val retell = onVoice
+    if (voiceOpen && retell != null) {
+        VoiceSheet(
+            examples = RouteVoiceExamples,
+            onResult = { text ->
+                voiceOpen = false
+                retell(text)
+            },
+            onDismiss = { voiceOpen = false },
+        )
+    }
+}
+
+/** 用說的開啟時，最上面顯示聽到的句子；聽錯可以重說 */
+@Composable
+private fun HeardBanner(heard: String, onRetell: (() -> Unit)?) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Palette.PrimarySoft)
+            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(MicIcon, contentDescription = null, tint = Color(0xFF075985), modifier = Modifier.size(18.dp))
+        Text(
+            "聽到「$heard」",
+            color = Color(0xFF075985),
+            fontSize = 14.sp,
+            modifier = Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp),
+        )
+        if (onRetell != null) {
+            TextButton(onClick = onRetell) { Text("重說", color = Accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
         }
     }
 }
@@ -1548,6 +1624,12 @@ private fun StopRow(group: StopGroup, title: String, first: Boolean, last: Boole
 @Composable
 private fun EndpointSearch(
     title: String,
+    /** 用說的開啟時帶入聽到的地名，打開就搜尋 */
+    initialQuery: String? = null,
+    heard: String? = null,
+    onRetell: (() -> Unit)? = null,
+    /** 上層的語音面板打開中：背景模糊 */
+    blurred: Boolean = false,
     places: List<City>,
     recent: List<City>,
     onRemember: (City) -> Unit,
@@ -1559,8 +1641,9 @@ private fun EndpointSearch(
 ) {
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
-    var query by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf(initialQuery.orEmpty()) }
     var results by remember { mutableStateOf<List<AddressResult>>(emptyList()) }
+    var voiceOpen by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
 
@@ -1575,6 +1658,7 @@ private fun EndpointSearch(
             if (results.isEmpty()) message = "找不到這個地點，請輸入更完整的地址或地標名稱。"
         }
     }
+    LaunchedEffect(Unit) { if (initialQuery != null) search() }
 
     Column(
         Modifier
@@ -1582,7 +1666,8 @@ private fun EndpointSearch(
             .aurora()
             .statusBarsPadding()
             .navigationBarsPadding()
-            .imePadding(),
+            .imePadding()
+            .then(if (voiceOpen || blurred) Modifier.blur(16.dp) else Modifier),
     ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onClose) { Text("取消", color = Accent, fontSize = 17.sp) }
@@ -1593,12 +1678,18 @@ private fun EndpointSearch(
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            heard?.let { HeardBanner(it, onRetell) }
             Panel {
                 DarkTextField(
                     value = query,
                     onValueChange = { query = it },
                     placeholder = "搜尋地址或地標",
-                    trailing = { IconButton(onClick = ::search) { Icon(Icons.Filled.Search, contentDescription = "搜尋", tint = Palette.Ink2) } },
+                    trailing = {
+                        Row {
+                            IconButton(onClick = { voiceOpen = true }) { Icon(MicIcon, contentDescription = "用說的輸入地點", tint = Accent) }
+                            IconButton(onClick = ::search) { Icon(Icons.Filled.Search, contentDescription = "搜尋", tint = Palette.Ink2) }
+                        }
+                    },
                     onSearch = ::search,
                 )
                 Row(
@@ -1682,6 +1773,18 @@ private fun EndpointSearch(
                 }
             }
         }
+    }
+    if (voiceOpen) {
+        // 只填這一格：聽到的字放進搜尋框直接搜尋
+        VoiceSheet(
+            examples = emptyList(),
+            onResult = { text ->
+                voiceOpen = false
+                query = com.charlie.weather.data.VoiceRoute.normalize(text)
+                search()
+            },
+            onDismiss = { voiceOpen = false },
+        )
     }
 }
 

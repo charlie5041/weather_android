@@ -90,6 +90,10 @@ fun OutingScreen(
     /** 騎乘中或行車提醒進行中（狀態在分頁列上方的進行中橫條） */
     rideActive: Boolean,
     onNewRoute: () -> Unit,
+    /** 用說的輸入起點和目的地；null 時不顯示麥克風 */
+    onVoice: (() -> Unit)? = null,
+    /** 搜尋框下顯示語音輸入的提示（還沒用過時） */
+    voiceHint: Boolean = false,
     onOpen: (FavoriteRoute, LocalDateTime?) -> Unit,
     onCreateCommute: (Pair<City, City>) -> Unit,
     onStartRide: (RouteData) -> Unit,
@@ -118,19 +122,42 @@ fun OutingScreen(
                 }
             }
             item {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 50.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(PanelColor)
-                        .clickable(role = Role.Button, onClick = onNewRoute)
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Filled.Search, contentDescription = null, tint = OutingSecondary, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Text("要去哪裡？查沿路天氣", color = OutingSecondary, fontSize = 16.sp)
+                Column {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(PanelColor),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .heightIn(min = 52.dp)
+                                .clickable(role = Role.Button, onClick = onNewRoute)
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Filled.Search, contentDescription = null, tint = OutingSecondary, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text("要去哪裡？查沿路天氣", color = OutingSecondary, fontSize = 16.sp)
+                        }
+                        if (onVoice != null) {
+                            Box(Modifier.width(1.dp).height(24.dp).background(Palette.Divider))
+                            IconButton(onClick = onVoice, modifier = Modifier.size(52.dp)) {
+                                Icon(MicIcon, contentDescription = "用說的輸入起點和目的地", tint = Palette.Primary, modifier = Modifier.size(22.dp))
+                            }
+                        }
+                    }
+                    if (onVoice != null && voiceHint) {
+                        Text(
+                            "新：按右邊的麥克風，說「從住家到公司」或「去日月潭」",
+                            color = OutingSecondary,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(start = 4.dp, top = 8.dp),
+                        )
+                    }
                 }
             }
             upcoming?.let { trip ->
