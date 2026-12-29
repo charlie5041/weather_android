@@ -225,7 +225,7 @@ class RideService : Service() {
         if (paused) endPause()
         _live.value = LiveRide(
             routeName = route?.let { "${it.from.displayName} → ${it.to.displayName}" },
-            title = title.takeIf { route == null && !drive } ?: if (route != null) "騎乘中" else "行車提醒中",
+            title = title.takeIf { route == null && !drive } ?: if (route != null) "導航中" else "行車提醒中",
             detail = "正在取得位置…",
             recordOnly = recordOnly,
         )
@@ -387,6 +387,13 @@ class RideService : Service() {
                 }
                 lastHandled = location
                 lastLocation = location
+                // 網路定位（室內收不到 GPS 時）也更新地圖位置與轉彎指示
+                if (location.provider != LocationManager.GPS_PROVIDER) {
+                    if (!paused) navigate(location)
+                    _live.update {
+                        it?.copy(position = LatLon(location.latitude, location.longitude), nav = navInstruction, navPath = navRoute?.points, navNote = navNote)
+                    }
+                }
                 record(location)
                 trackMovement(location)
                 checkCameras(location)
@@ -406,6 +413,14 @@ class RideService : Service() {
         locationIntervalMs = interval
         locationMinM = distance
         lastHandled = null
+        // 剛開始還沒定位時先用手機最後已知的位置（10 分鐘內），地圖和轉彎指示不用等第一筆定位
+        if (lastLocation == null) {
+            lastLocation = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+                .mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
+                .filter { System.currentTimeMillis() - it.time < LAST_KNOWN_MS }
+                .maxByOrNull { it.time }
+                ?.also { known -> _live.update { it?.copy(position = LatLon(known.latitude, known.longitude)) } }
+        }
         listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
             .filter { runCatching { lm.isProviderEnabled(it) }.getOrDefault(false) }
             .forEach { provider ->
@@ -754,7 +769,9 @@ class RideService : Service() {
             } else {
                 navNote = if (navRoute == null) "無法取得轉彎指示，只提醒沿路天氣" else null
             }
-            lastLocation?.let { navigate(it) }
+            // 還沒有位置時從起點算，先顯示第一個轉彎、抵達時間和總距離
+            val here = lastLocation
+            if (here != null) navigate(here) else navRoute?.let { navInstruction = NavGuide.instruction(it, it.points.first()) }
             _live.update { it?.copy(nav = navInstruction, navPath = navRoute?.points, navNote = navNote) }
         }
     }
@@ -1057,6 +1074,7 @@ class RideService : Service() {
         private const val LOCATION_M = 100f
 
         /** 改道：連續這麼多筆 GPS 偏離路線、精度在這以內、兩次之間至少隔這麼久 */
+        private const val LAST_KNOWN_MS = 10 * 60_000L
         private const val REROUTE_FIXES = 3
         private const val REROUTE_ACCURACY_M = 30f
         private const val REROUTE_MS = 20_000L

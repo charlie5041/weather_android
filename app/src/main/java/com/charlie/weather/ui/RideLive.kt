@@ -78,7 +78,7 @@ import kotlin.math.ceil
 private fun liveLabel(live: LiveRide) = when {
     live.paused -> "已暫停"
     live.recordOnly -> "記錄足跡"
-    live.routeName != null -> "騎乘中"
+    live.routeName != null -> "導航中"
     else -> "行車提醒"
 }
 
@@ -127,7 +127,7 @@ fun LiveBar(live: LiveRide, onOpen: () -> Unit, onStop: () -> Unit, modifier: Mo
             Text(
                 when {
                     live.recordOnly || live.paused -> liveLabel(live) + live.recordedKm?.let { " · %.1f 公里".format(Locale.US, it) }.orEmpty()
-                    live.routeName != null -> "騎乘中 · ${live.camera ?: live.title}"
+                    live.routeName != null -> "導航中 · ${live.camera ?: live.title}"
                     else -> live.camera ?: live.title
                 },
                 color = Palette.LiveInk,
@@ -168,7 +168,8 @@ fun rideIsNight(live: LiveRide, now: Long): Boolean {
 
 /** 騎乘畫面的顏色：白天淺色毛玻璃、晚上深色 */
 private class RideColors(val dark: Boolean) {
-    val glass = if (dark) Color(0xE61C1C1E) else Color(0xE6FFFFFF)
+    // 不透明：半透明底加陰影會在卡片裡透出一塊深色方框
+    val glass = if (dark) Color(0xFF1C1C1E) else Color(0xFFFFFFFF)
     val ink = if (dark) Color(0xFFF1F5F9) else Palette.Ink
     val ink2 = if (dark) Color(0xFFCBD5E1) else Palette.Ink2
     val card = if (dark) Color(0xFF0C4A6E) else Palette.Primary
@@ -549,7 +550,7 @@ private fun barCells(live: LiveRide, now: Long): List<Pair<String, String>> {
     }
     if (live.paused) return listOf("已暫停" to clockLabel(live.movingMs(now)), "%.1f".format(Locale.US, live.recordedKm ?: 0.0) to "公里")
     return listOf(
-        (if (live.startedAt != null) clockLabel(live.movingMs(now)) else "–") to "騎乘時間",
+        (if (live.startedAt != null) clockLabel(live.movingMs(now)) else "–") to "時間",
         (live.recordedKm?.let { "%.1f".format(Locale.US, it) } ?: "–") to "公里",
         (live.climbM?.let { "%.0f".format(Locale.US, it) } ?: "–") to "爬升 公尺",
     )
