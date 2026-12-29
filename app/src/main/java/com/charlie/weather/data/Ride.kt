@@ -172,8 +172,11 @@ data class RideStatus(
  * （1 小時內的點用雷達短時預報）。
  */
 object RideTracker {
-    /** 離終點這麼近（公里）就算抵達 */
+    /** 離終點這麼近（公里）就算抵達；短路線改用全長的一成（最少 50 公尺），不然 600 公尺的路走一半就結束 */
     const val ARRIVE_KM = 0.3
+    private const val MIN_ARRIVE_KM = 0.05
+
+    fun arriveKm(distanceKm: Double): Double = (distanceKm * 0.1).coerceIn(MIN_ARRIVE_KM, ARRIVE_KM)
 
     /** 離路線超過這個距離（公里）就提示偏離路線 */
     const val OFF_ROUTE_KM = 1.0
@@ -220,7 +223,7 @@ object RideTracker {
     fun status(data: RouteData, progress: RideProgress, now: LocalDateTime): RideStatus {
         val arrival = now.plusSeconds((data.path.durationMinutes * 60 * (1 - progress.fraction)).roundToLong())
         val remain = "還有 %.1f 公里，約 %02d:%02d 抵達".format(Locale.US, progress.remainingKm, arrival.hour, arrival.minute)
-        if (progress.remainingKm <= ARRIVE_KM) {
+        if (progress.remainingKm <= arriveKm(data.path.distanceKm)) {
             return RideStatus("已抵達${data.to.displayName}", "沿路提醒已結束", null, null, arrived = true)
         }
         val stops = ahead(data, progress.fraction, now).stops
