@@ -27,6 +27,7 @@ import androidx.core.content.ContextCompat
 import com.charlie.weather.MainActivity
 import com.charlie.weather.R
 import com.charlie.weather.data.AppSettings
+import com.charlie.weather.data.AutoPause
 import com.charlie.weather.data.Garage
 import com.charlie.weather.data.Maintenance
 import com.charlie.weather.data.CameraAhead
@@ -329,7 +330,7 @@ class RideService : Service() {
             if (route == null && !paused) sampleDriveWeather()
             // 暫停中不定位，也不自動結束；能自動繼續時，停下來改成自動暫停而不是結束
             val still = System.currentTimeMillis() - movedAt
-            if (route == null && !paused && canAutoResume() && still >= if (recordOnly) RECORD_AUTO_PAUSE_MS else DRIVE_AUTO_PAUSE_MS) {
+            if (route == null && !paused && canAutoResume() && still >= AutoPause.ms(settings.autoPauseMinutes, recordOnly)) {
                 pause(auto = true)
                 delay(REFRESH_MS)
                 continue
@@ -1058,9 +1059,6 @@ class RideService : Service() {
         /** 記錄足跡：停留這麼久（沒按暫停）自動結束，避免忘了按結束一直定位 */
         private const val RECORD_STILL_MS = 60 * 60_000L
 
-        /** 能自動繼續時：停留這麼久就自動暫停（行車提醒久一點，避免塞車時停掉測速提醒） */
-        private const val RECORD_AUTO_PAUSE_MS = 5 * 60_000L
-        private const val DRIVE_AUTO_PAUSE_MS = 10 * 60_000L
         private const val EXTRA_AUTO = "auto"
 
         /** 暫停後這段時間內的活動轉換不自動繼續 */
