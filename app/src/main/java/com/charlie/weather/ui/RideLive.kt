@@ -66,6 +66,7 @@ import com.charlie.weather.data.LatLon
 import com.charlie.weather.data.LiveRide
 import com.charlie.weather.data.NavGuide
 import com.charlie.weather.data.NavInstruction
+import com.charlie.weather.data.NowWeather
 import com.charlie.weather.data.SunClock
 import com.charlie.weather.data.TurnKind
 import com.charlie.weather.ui.theme.Palette
@@ -233,6 +234,9 @@ fun RideScreen(
         if (live.position != null && !overview) {
             Puck(colors, Modifier.align(BiasAlignment(0f, puckFraction * 2 - 1)))
         }
+        live.weather?.takeIf { it.wet }?.let { w ->
+            Precipitation(snow = w.weatherCode?.let(WeatherCodes::isSnow) == true, centerY = puckFraction, modifier = Modifier.fillMaxSize())
+        }
         if (live.camera != null) CameraGlow(Modifier.fillMaxSize())
 
         Column(
@@ -242,7 +246,13 @@ fun RideScreen(
             val nav = live.nav
             if (nav != null) {
                 TurnCard(nav, live.speedKmh(now), live.camera, live.navNote, colors)
-                AheadCard("沿路前方", live.title, live.detail, colors, Modifier.fillMaxWidth(0.68f))
+                Row(verticalAlignment = Alignment.Top) {
+                    AheadCard("沿路前方", live.title, live.detail, colors, Modifier.weight(1f))
+                    live.weather?.let {
+                        Spacer(Modifier.width(10.dp))
+                        WeatherChip(it, night, colors)
+                    }
+                }
             } else {
                 Row(verticalAlignment = Alignment.Top) {
                     AheadCard(
@@ -253,7 +263,10 @@ fun RideScreen(
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(10.dp))
-                    SpeedChip(live.speedKmh(now), colors)
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SpeedChip(live.speedKmh(now), colors)
+                        live.weather?.let { WeatherChip(it, night, colors) }
+                    }
                 }
                 live.camera?.let { CameraStrip(it, Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))) }
             }
@@ -462,6 +475,84 @@ private fun AheadCard(label: String, title: String, detail: String, colors: Ride
         Text(label, color = colors.ink2, fontSize = 12.sp)
         Text(title, color = colors.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (detail.isNotBlank()) Text(detail, color = colors.ink2, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** 目前位置的天氣：溫度與天氣圖示；下雨時改成藍底「下雨中」加雨量 */
+@Composable
+private fun WeatherChip(weather: NowWeather, night: Boolean, colors: RideColors) {
+    val wet = weather.wet
+    val snow = weather.weatherCode?.let(WeatherCodes::isSnow) == true
+    val background = if (wet) Palette.Primary else colors.glass
+    val ink = if (wet) Color.White else colors.ink
+    val ink2 = if (wet) Color.White.copy(alpha = 0.85f) else colors.ink2
+    val label = when {
+        wet && snow -> "下雪中"
+        wet -> "下雨中"
+        else -> weather.weatherCode?.let(WeatherCodes::description) ?: "目前天氣"
+    }
+    val temp = weather.temperature?.deg()
+    val mm = weather.rainMm?.takeIf { wet && it > 0 }?.let { "%.1f mm".format(Locale.US, it) }
+    Row(
+        Modifier.shadow(4.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(background)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .semantics { contentDescription = listOfNotNull("目前天氣", label, temp, mm).joinToString("，") },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        weather.weatherCode?.let { WeatherIcon(it, isDay = !night, size = 26.dp, cloudColor = if (wet) Color.White else Palette.Ink3) }
+        Spacer(Modifier.width(8.dp))
+        Column {
+            Text(listOfNotNull(temp, label).joinToString(" "), color = ink, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            mm?.let { Text("每小時 $it", color = ink2, fontSize = 12.sp, maxLines = 1) }
+        }
+    }
+}
+
+/**
+ * 正在下雨／下雪：目前位置附近的雨絲或雪花（中間濃、往外淡，不整片下）。
+ * 系統關掉動畫時畫成不動的一層。
+ */
+@Composable
+private fun Precipitation(snow: Boolean, centerY: Float, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val animationsOff = remember(context) {
+        android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    }
+    val transition = rememberInfiniteTransition(label = "precipitation")
+    val fall by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(if (snow) 6000 else 1100, easing = LinearEasing)),
+        label = "fall",
+    )
+    val drops = remember(snow) {
+        val random = java.util.Random(7)
+        List(if (snow) 70 else 110) { Triple(random.nextFloat(), random.nextFloat(), 0.6f + random.nextFloat() * 0.8f) }
+    }
+    val color = if (snow) Color.White else Color(0xFF1E6FB8)
+    Canvas(modifier.semantics { contentDescription = if (snow) "目前位置正在下雪" else "目前位置正在下雨" }) {
+        val center = Offset(size.width / 2, size.height * centerY)
+        val radius = size.minDimension * 0.75f
+        val t = if (animationsOff) 0f else fall
+        drops.forEach { (x, y, speed) ->
+            val px = x * size.width
+            val py = ((y + t * speed) % 1f) * size.height
+            val distance = (Offset(px, py) - center).getDistance()
+            val fade = (1f - distance / radius).coerceIn(0f, 1f)
+            if (fade <= 0f) return@forEach
+            if (snow) {
+                drawCircle(color.copy(alpha = 0.85f * fade), radius = 2.5.dp.toPx() * speed, center = Offset(px + 6.dp.toPx() * kotlin.math.sin((t + x) * 6.28f), py))
+            } else {
+                val length = 16.dp.toPx() * speed
+                drawLine(
+                    color.copy(alpha = 0.55f * fade),
+                    start = Offset(px, py),
+                    end = Offset(px - length * 0.18f, py + length),
+                    strokeWidth = 1.6.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
     }
 }
 
