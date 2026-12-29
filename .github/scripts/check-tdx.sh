@@ -41,11 +41,9 @@ rm -f "$out"
 echo "::add-mask::$token"
 echo "TDX 登入成功"
 
-# 暫時：印出限制的標頭，和臺北的線形、即時資料，用來對照路線（合併前會拿掉）
-for path in SectionShape/City/Taipei Live/City/Taipei; do
-  curl -sS -m 30 --compressed -D /tmp/h -H "Authorization: Bearer $token" "$BASE/$path?\$format=JSON" > /tmp/o.json
-  echo "== $path"; grep -i "ratelimit\|retry" /tmp/h
-  n=$(basename "$(dirname "$(dirname "$path")")")
-  jq -c '[.. | objects | select(has("SectionID")) | [.SectionID, (.Geometry // .CongestionLevel)]]' /tmp/o.json | gzip -9 | base64 -w 3000 | sed "s/^/DATA_$n /"
+# 即時路況有沒有在更新（省道曾經整份停在前一天）。免費會員每分鐘只能查幾次（實測第 6 次回 429），所以只查三份
+for path in Live/City/Taipei Live/Freeway Live/Highway; do
+  echo "== $path"
+  curl -sS -m 30 --compressed -H "Authorization: Bearer $token" "$BASE/$path?\$format=JSON&\$select=SectionID,CongestionLevel,DataCollectTime" | jq -c '[.. | objects | select(has("SectionID"))] | {n: length, hours: (group_by(.DataCollectTime[0:13]) | map([.[0].DataCollectTime[0:13], length]) | .[-6:])}'
 done
 exit 0

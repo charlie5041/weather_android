@@ -36,6 +36,14 @@ class RadarNearbyTest {
     }
 
     @Test
+    fun drizzleOnTheMapIsNotCalledDry() {
+        // 地圖從 0.1 mm 開始上色，所以 0.3 mm 的地方不能說沒有雨
+        val north = RadarNearby.of(radar { _, dy -> if (dy >= 4) 0.3f else 2f }, here)!!
+        assertTrue(north.title, north.title.startsWith("往北約") && north.title.endsWith("雨變小"))
+        assertEquals("附近 15 公里只有零星小雨", RadarNearby.of(radar { _, _ -> 0.3f }, here)!!.title)
+    }
+
+    @Test
     fun outsideRadarHasNothingToSay() {
         assertNull(RadarNearby.of(radar { _, _ -> 2f }, LatLon(35.0, 139.0)))
     }

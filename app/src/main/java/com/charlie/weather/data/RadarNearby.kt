@@ -18,6 +18,9 @@ object RadarNearby {
     /** 「雨較大」：至少這麼多雨，而且比這裡多一倍以上 */
     private const val HEAVIER_MM = 5.0
 
+    /** 地圖從多少雨量開始上色（見 nowcastArgb） */
+    private const val DRAWN_MM = 0.1
+
     private val DIRECTIONS = listOf("北", "東北", "東", "東南", "南", "西南", "西", "西北")
 
     private data class Spot(val direction: String, val km: Double, val mm: Double)
@@ -41,16 +44,25 @@ object RadarNearby {
         val note = "雷達預估未來 1 小時"
         if (mmHere < RainNowcast.WET_MM) {
             val rain = rays.flatten().filter { it.mm >= RainNowcast.WET_MM }.minByOrNull { it.km }
-                ?: return NearbyRain("附近 $range 公里沒有雨", note)
+                ?: return NearbyRain(
+                    if (rays.flatten().any { it.mm >= DRAWN_MM }) "附近 $range 公里只有零星小雨" else "附近 $range 公里沒有雨", note,
+                )
             return NearbyRain("${rain.direction}邊約 ${km(rain)} 公里有雨", note)
         }
         // 連續三點（約 4 公里）都沒雨才算離開雨區；斜向走時同一格空隙會取到兩點
-        val dry = rays.mapNotNull { ray ->
-            ray.windowed(3).firstOrNull { w -> w.all { it.mm < RainNowcast.WET_MM } }?.first()
+        fun leaving(mm: Double) = rays.mapNotNull { ray ->
+            ray.windowed(3).firstOrNull { w -> w.all { it.mm < mm } }?.first()
         }.minByOrNull { it.km }
+        // 「沒有雨」要和地圖一致：地圖上還有淡藍色就只能說雨變小
+        val dry = leaving(DRAWN_MM)
+        val lighter = if (dry == null) leaving(RainNowcast.WET_MM) else null
         val heavier = rays.flatten().filter { it.mm >= HEAVIER_MM && it.mm >= mmHere * 2 }.minByOrNull { it.km }
         return NearbyRain(
-            if (dry == null) "附近 $range 公里都在下雨" else "往${dry.direction}約 ${km(dry)} 公里沒有雨",
+            when {
+                dry != null -> "往${dry.direction}約 ${km(dry)} 公里沒有雨"
+                lighter != null -> "往${lighter.direction}約 ${km(lighter)} 公里雨變小"
+                else -> "附近 $range 公里都在下雨"
+            },
             listOfNotNull(heavier?.let { "${it.direction}邊約 ${km(it)} 公里雨較大" }, note).joinToString("\n"),
         )
     }

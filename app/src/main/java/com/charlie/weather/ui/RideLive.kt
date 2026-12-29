@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -225,6 +226,8 @@ fun RideScreen(
     val density = LocalDensity.current
     val puckFraction = 0.66f
     var rainScreen by remember { mutableStateOf(emptyList<Offset>()) }
+    // 底部卡片的實際高度（字體大小、說明有幾行都會變），地圖標示放在它上面
+    var bottomCards by remember { mutableStateOf(0) }
     LaunchedEffect(live.rainSpots.isEmpty()) { if (live.rainSpots.isEmpty()) rainScreen = emptyList() }
     // 看雨區：拉遠到附近（有路線時是整條路線），再按一次回來；有雷達資料才有
     val onRainView: (() -> Unit)? = if (live.radar == null || live.position == null) null else ({
@@ -250,7 +253,7 @@ fun RideScreen(
                 onRainScreen = { rainScreen = it },
                 traffic = live.traffic,
                 radar = live.radar,
-                attributionLiftPx = with(density) { (if (live.trafficNote != null) 40.dp else 0.dp).roundToPx() + (if (live.radar != null && (overview || free)) 40.dp else 0.dp).roundToPx() },
+                bottomCardsPx = bottomCards,
             )
         }
         if (live.position != null && !overview && !free) {
@@ -313,7 +316,8 @@ fun RideScreen(
         }
 
         Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp),
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bottomCards = it.height }
+                .navigationBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (live.radar != null && (overview || free)) RadarLegend(colors)

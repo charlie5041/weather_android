@@ -75,6 +75,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -83,6 +84,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.LocalDateTime
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -192,6 +194,7 @@ class RideService : Service() {
     /** 地圖上的即時路況 */
     private var traffic: List<TrafficSegment> = emptyList()
     private var trafficNote: String? = null
+    private val trafficWake = Channel<Unit>(Channel.CONFLATED)
     private val journeys by lazy { JourneyStore(this) }
 
     private var tts: TextToSpeech? = null
@@ -367,7 +370,7 @@ class RideService : Service() {
             }
             // 還沒定位，或有目的地但導航路線還沒規劃好：過幾秒再試，不要等滿 2 分鐘
             val waiting = box == null || (route != null && path == null && navJob?.isActive == true)
-            var limited = false
+            var retryInMs: Long? = null
             if (box != null && !paused) {
                 if (traffic.isEmpty() && trafficNote == null) {
                     // 第一次要下載路段線形，可能要一陣子
@@ -382,15 +385,16 @@ class RideService : Service() {
                     TrafficResult(emptyList(), "查詢失敗：${e.javaClass.simpleName}")
                 }
                 traffic = withContext(Dispatchers.Default) {
-                    if (path != null && path.size >= 2) TrafficArea.alongRoute(found.segments, path) else found.segments
+                    if (path != null && path.size >= 2) TrafficArea.onRoute(found.segments, path) else found.segments
                 }
                 // 有路線時只畫車多、壅塞：查到路況但路線上都順暢就不必說原因
                 trafficNote = found.note
                 _live.update { it?.copy(traffic = traffic, trafficNote = trafficNote) }
                 if (found.keyRejected) return
-                limited = found.rateLimited
+                retryInMs = found.retryInMs
             }
-            delay(if (waiting) SOON_MS else if (limited) TRAFFIC_LIMITED_MS else TRAFFIC_MS)
+            // 換了導航路線就馬上重算，不等下一次
+            withTimeoutOrNull(if (waiting) SOON_MS else retryInMs ?: TRAFFIC_MS) { trafficWake.receive() }
         }
     }
 
@@ -895,6 +899,9 @@ class RideService : Service() {
             if (planned != null) {
                 navRoute = planned
                 navNote = null
+                // 路況是畫在舊路線上的，先清掉再照新路線重算
+                traffic = emptyList()
+                trafficWake.trySend(Unit)
                 offRouteFixes = 0
                 weatherAlongNav(planned)
             } else {
@@ -903,7 +910,7 @@ class RideService : Service() {
             // 還沒有位置時從起點算，先顯示第一個轉彎、抵達時間和總距離
             val here = lastLocation
             if (here != null) navigate(here) else navRoute?.let { navInstruction = NavGuide.instruction(it, it.points.first()) }
-            _live.update { it?.copy(nav = navInstruction, navPath = navRoute?.points, navNote = navNote) }
+            _live.update { it?.copy(nav = navInstruction, navPath = navRoute?.points, navNote = navNote, traffic = traffic) }
             // 「沿路前方」與雨帶馬上改用新的導航路線算，不要等下一次定時更新
             if (planned != null) update()
         }
@@ -1286,8 +1293,6 @@ class RideService : Service() {
         /** 改道：連續這麼多筆 GPS 偏離路線、精度在這以內、兩次之間至少隔這麼久 */
         private const val LAST_KNOWN_MS = 10 * 60_000L
         private const val TRAFFIC_MS = 2 * 60_000L
-        /** TDX 每分鐘次數滿了：過一分鐘接著查剩下的 */
-        private const val TRAFFIC_LIMITED_MS = 65_000L
         private const val TRAFFIC_ROUTE_PAD_KM = 0.3
         private const val TRAFFIC_NEAR_KM = 2.0
         private const val NAV_ARRIVE_M = 50.0

@@ -74,12 +74,12 @@ fun RideMap(
     onRainScreen: (List<Offset>) -> Unit = {},
     /** 沿路線預報會下雨的路段：路線外面一圈淡藍色的雨帶，拉遠也看得到整條路哪裡會下雨 */
     rainLines: List<List<LatLon>> = emptyList(),
-    /** 即時路況：綠＝順暢、琥珀＝車多、紅＝壅塞；畫在路線上面，有路線時服務只給車多或壅塞的路段 */
+    /** 即時路況：琥珀＝車多、紅＝壅塞；有路線時是路線本身的分段（和路線同寬，看起來是一條線），沒有時是附近的路（順暢是綠色） */
     traffic: List<TrafficSegment> = emptyList(),
     /** 雷達雨量（未來 1 小時）：半透明色塊，拉遠看得到附近哪裡有雨；貼近時變淡，不蓋住路 */
     radar: RainNowcast? = null,
-    /** 地圖標示（MapLibre、資料來源）再往上移多少，避開底部多出來的說明 */
-    attributionLiftPx: Int = 0,
+    /** 畫面底部的卡片總共多高；地圖標示（MapLibre、資料來源）放在它上面 */
+    bottomCardsPx: Int = 0,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -135,10 +135,10 @@ fun RideMap(
         }
     }
 
-    LaunchedEffect(map, bottomInsetPx, attributionLiftPx) {
+    LaunchedEffect(map, bottomInsetPx, bottomCardsPx) {
         val m = map ?: return@LaunchedEffect
         val margin = (12 * density.density).toInt()
-        val bottom = bottomInsetPx + attributionLiftPx + margin
+        val bottom = if (bottomCardsPx > 0) bottomCardsPx else bottomInsetPx + margin
         m.uiSettings.setLogoMargins(margin, 0, 0, bottom)
         m.uiSettings.setAttributionMargins(margin + (92 * density.density).toInt(), 0, 0, bottom)
     }
@@ -209,8 +209,14 @@ fun RideMap(
         (s.getSource(ME_SOURCE) as? GeoJsonSource)?.setGeoJson(pointsJson(if (show) listOfNotNull(position) else emptyList()))
     }
 
-    LaunchedEffect(style, traffic) {
+    val onRoute = route.orEmpty().size >= 2
+    LaunchedEffect(style, traffic, onRoute) {
         val s = style ?: return@LaunchedEffect
+        // 有路線時和路線同寬、不透明，把那一段路線整個換色
+        s.getLayer("ride-traffic")?.setProperties(
+            PropertyFactory.lineWidth(if (onRoute) ROUTE_WIDTH else 5f),
+            PropertyFactory.lineOpacity(if (onRoute) 1f else if (dark) 0.9f else 0.85f),
+        )
         (s.getSource(TRAFFIC_SOURCE) as? GeoJsonSource)?.setGeoJson(trafficJson(traffic))
     }
 
@@ -283,6 +289,7 @@ private fun onScreen(m: MapLibreMap, spots: List<LatLon>, width: Int, height: In
         .toList()
 }
 private const val TRAFFIC_SOURCE = "ride-traffic"
+private const val ROUTE_WIDTH = 8f
 private const val FOLLOW_ZOOM = 16.0
 private val TAIWAN = LatLon(23.7, 121.0)
 
@@ -342,7 +349,7 @@ private fun addRouteLayers(style: Style, dark: Boolean) {
     )
     val line = LineLayer("ride-route-line", ROUTE_SOURCE).withProperties(
         PropertyFactory.lineColor(if (dark) "#38BDF8" else "#0369A1"),
-        PropertyFactory.lineWidth(8f),
+        PropertyFactory.lineWidth(ROUTE_WIDTH),
         PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
         PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
     )
