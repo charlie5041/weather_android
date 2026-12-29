@@ -849,8 +849,8 @@ class RideService : Service() {
         val location = lastLocation ?: return
         val time = System.currentTimeMillis()
         val now = LocalDateTime.now()
-        if (drive) {
-            // 直接出發也在畫面上顯示目前天氣（不記錄足跡時也要）
+        if (route == null) {
+            // 直接出發與只記錄足跡也在畫面上顯示目前天氣（不記錄足跡時也要）
             val cachedHour = withContext(Dispatchers.Default) { repository.primaryCity()?.let { repository.cached(it) } }
                 ?.hourly?.lastOrNull { !it.time.isAfter(now) }
             val mmNow = driveRadar?.takeIf { it.covers(now, now) }?.at(location.latitude, location.longitude)
