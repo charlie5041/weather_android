@@ -26,9 +26,12 @@ class TrafficLiveTest {
             {"SectionID":"A","CongestionLevel":"1"},
             {"SectionID":"B","CongestionLevel":"3"},
             {"SectionID":"C","CongestionLevel":"-99"},
-            {"SectionID":"D"}]}"""
-        val levels = TdxTraffic.parseLive(live)
-        assertEquals(mapOf("A" to TrafficLevel.FREE, "B" to TrafficLevel.JAM), levels)
+            {"SectionID":"D"},
+            {"SectionID":"E","CongestionLevel":"1","DataCollectTime":"2026-12-28T19:44:35+08:00"},
+            {"SectionID":"F","CongestionLevel":"1","DataCollectTime":"2026-12-29T15:55:00+08:00"}]}"""
+        // E 是前一天的資料，不算即時
+        val levels = TdxTraffic.parseLive(live, java.time.Instant.parse("2026-12-29T08:00:00Z"))
+        assertEquals(mapOf("A" to TrafficLevel.FREE, "B" to TrafficLevel.JAM, "F" to TrafficLevel.FREE), levels)
 
         val shapes = """{"SectionShapes":[
             {"SectionID":"A","Geometry":"LINESTRING(121.50 25.03, 121.51 25.04)"},
@@ -41,7 +44,7 @@ class TrafficLiveTest {
     @Test
     fun sourcesIncludeOnlyCitiesWithData() {
         val taipei = TdxTraffic.sourcesFor(25.02, 121.49, 25.05, 121.52)
-        assertTrue("City/Taipei" in taipei)
+        assertEquals("City/Taipei", taipei.first())
         assertTrue("Freeway" in taipei && "Highway" in taipei)
         assertFalse(taipei.any { it.contains("Kaohsiung") })
     }
@@ -59,7 +62,8 @@ class TrafficLiveTest {
     fun noteExplainsMissingTraffic() {
         assertNull(TdxTraffic.note(found = true, failures = emptyList()))
         assertEquals("這附近沒有 TDX 路況資料", TdxTraffic.note(found = false, failures = emptyList()))
-        assertEquals("TDX 查詢次數用完，稍後再試", TdxTraffic.note(found = false, failures = listOf("省道即時 HTTP 429")))
+        assertNull(TdxTraffic.note(found = true, failures = listOf("省道路段 HTTP 429")))
+        assertEquals("TDX 每分鐘次數已滿，1 分鐘後再查", TdxTraffic.note(found = false, failures = listOf("省道即時 HTTP 429")))
         assertTrue(TdxTraffic.note(found = false, failures = listOf("國道路段 HTTP 401"))!!.startsWith("TDX 金鑰無效"))
         assertTrue(TdxTraffic.note(found = true, failures = listOf("臺北即時 HTTP 500"))!!.startsWith("部分查不到"))
     }
