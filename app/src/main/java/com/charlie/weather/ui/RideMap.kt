@@ -22,6 +22,7 @@ import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
@@ -58,7 +59,8 @@ fun RideMap(
     var style by remember { mutableStateOf<Style?>(null) }
     val mapView = remember {
         MapLibre.getInstance(context)
-        MapView(context).apply {
+        // 中文字用地圖伺服器的字型（OpenFreeMap 有中文字）；手機本機畫中文在部分手機會變成小黑點和短線
+        MapView(context, MapLibreMapOptions.createFromAttributes(context).localIdeographFontFamilyEnabled(false)).apply {
             onCreate(null)
             getMapAsync { m ->
                 m.uiSettings.apply {
