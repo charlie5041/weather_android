@@ -229,6 +229,7 @@ fun RideScreen(
                 topInsetPx = with(density) { 260.dp.roundToPx() },
                 bottomInsetPx = with(density) { 170.dp.roundToPx() },
                 modifier = Modifier.fillMaxSize(),
+                traffic = live.traffic,
             )
         }
         if (live.position != null && !overview) {

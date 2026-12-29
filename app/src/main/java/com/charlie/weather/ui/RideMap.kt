@@ -16,6 +16,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.charlie.weather.data.LatLon
+import com.charlie.weather.data.TrafficSegment
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
@@ -52,6 +53,8 @@ fun RideMap(
     topInsetPx: Int,
     bottomInsetPx: Int,
     modifier: Modifier = Modifier,
+    /** 即時路況：綠＝順暢、琥珀＝車多、紅＝壅塞；畫在路線上面，有路線時服務只給車多或壅塞的路段 */
+    traffic: List<TrafficSegment> = emptyList(),
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -113,6 +116,11 @@ fun RideMap(
         (s.getSource(ROUTE_SOURCE) as? GeoJsonSource)?.setGeoJson(lineJson(route.orEmpty()))
     }
 
+    LaunchedEffect(style, traffic) {
+        val s = style ?: return@LaunchedEffect
+        (s.getSource(TRAFFIC_SOURCE) as? GeoJsonSource)?.setGeoJson(trafficJson(traffic))
+    }
+
     LaunchedEffect(map, style, position, bearing, overview, route) {
         val m = map ?: return@LaunchedEffect
         if (style == null) return@LaunchedEffect
@@ -142,6 +150,7 @@ fun RideMap(
 private const val STYLE_LIGHT = "https://tiles.openfreemap.org/styles/positron"
 private const val STYLE_DARK = "https://tiles.openfreemap.org/styles/dark"
 private const val ROUTE_SOURCE = "ride-route"
+private const val TRAFFIC_SOURCE = "ride-traffic"
 private const val FOLLOW_ZOOM = 16.0
 private val TAIWAN = LatLon(23.7, 121.0)
 
@@ -167,15 +176,40 @@ private fun addRouteLayers(style: Style, dark: Boolean) {
         PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
         PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
     )
-    // 路線畫在路名下面，路名才不會被蓋住
+    style.addSource(GeoJsonSource(TRAFFIC_SOURCE, trafficJson(emptyList())))
+    val traffic = LineLayer("ride-traffic", TRAFFIC_SOURCE).withProperties(
+        PropertyFactory.lineColor(
+            Expression.match(
+                Expression.get("level"),
+                Expression.color(android.graphics.Color.parseColor("#16A34A")),
+                Expression.stop("SLOW", Expression.color(android.graphics.Color.parseColor("#F59E0B"))),
+                Expression.stop("JAM", Expression.color(android.graphics.Color.parseColor("#DC2626"))),
+            ),
+        ),
+        PropertyFactory.lineWidth(5f),
+        PropertyFactory.lineOpacity(if (dark) 0.9f else 0.85f),
+        PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+        PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+    )
+    // 路線與路況畫在路名下面，路名才不會被蓋住
     val firstLabel = style.layers.firstOrNull { it is SymbolLayer }?.id
     if (firstLabel != null) {
         style.addLayerBelow(casing, firstLabel)
         style.addLayerBelow(line, firstLabel)
+        style.addLayerBelow(traffic, firstLabel)
     } else {
         style.addLayer(casing)
         style.addLayer(line)
+        style.addLayer(traffic)
     }
+}
+
+private fun trafficJson(segments: List<TrafficSegment>): String {
+    val features = segments.joinToString(",") { segment ->
+        val coords = segment.points.joinToString(",") { String.format(Locale.US, "[%.6f,%.6f]", it.longitude, it.latitude) }
+        """{"type":"Feature","properties":{"level":"${segment.level.name}"},"geometry":{"type":"LineString","coordinates":[$coords]}}"""
+    }
+    return """{"type":"FeatureCollection","features":[$features]}"""
 }
 
 private fun lineJson(points: List<LatLon>): String {

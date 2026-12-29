@@ -67,6 +67,8 @@ data class LiveRide(
     val navNote: String? = null,
     /** 目前位置的天氣（雷達優先，其次逐時預報）；還沒有資料時為 null */
     val weather: NowWeather? = null,
+    /** 地圖上的即時路況（有路線時只放靠近路線、車多或壅塞的路段） */
+    val traffic: List<TrafficSegment> = emptyList(),
 ) {
     /** 現在的 GPS 訊號：畫面每秒重算，斷訊時不用等服務下次更新 */
     fun gps(now: Long): GpsSignal? =

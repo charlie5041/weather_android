@@ -1,0 +1,57 @@
+package com.charlie.weather.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TrafficLiveTest {
+    @Test
+    fun congestionLevelsWithoutDataAreNotDrawn() {
+        assertEquals(TrafficLevel.FREE, TdxTraffic.level(1))
+        assertEquals(TrafficLevel.SLOW, TdxTraffic.level(2))
+        assertEquals(TrafficLevel.JAM, TdxTraffic.level(3))
+        assertEquals(TrafficLevel.JAM, TdxTraffic.level(5))
+        // 道路封閉當成壅塞；資料異常或沒值不畫（不當成順暢）
+        assertEquals(TrafficLevel.JAM, TdxTraffic.level(-1))
+        assertNull(TdxTraffic.level(-99))
+        assertNull(TdxTraffic.level(0))
+        assertNull(TdxTraffic.level(null))
+    }
+
+    @Test
+    fun parsesLiveAndShapes() {
+        val live = """{"UpdateTime":"2026-12-29T16:00:00+08:00","LiveTraffics":[
+            {"SectionID":"A","CongestionLevel":"1"},
+            {"SectionID":"B","CongestionLevel":"3"},
+            {"SectionID":"C","CongestionLevel":"-99"},
+            {"SectionID":"D"}]}"""
+        val levels = TdxTraffic.parseLive(live)
+        assertEquals(mapOf("A" to TrafficLevel.FREE, "B" to TrafficLevel.JAM), levels)
+
+        val shapes = """{"SectionShapes":[
+            {"SectionID":"A","Geometry":"LINESTRING(121.50 25.03, 121.51 25.04)"},
+            {"SectionID":"B","Geometry":"POINT(121.50 25.03)"}]}"""
+        val parsed = TdxTraffic.parseShapes(shapes)
+        assertEquals(setOf("A"), parsed.keys)
+        assertEquals(LatLon(25.04, 121.51), parsed["A"]!!.last())
+    }
+
+    @Test
+    fun sourcesIncludeOnlyCitiesWithData() {
+        val taipei = TdxTraffic.sourcesFor(25.02, 121.49, 25.05, 121.52)
+        assertTrue("City/Taipei" in taipei)
+        assertTrue("Freeway" in taipei && "Highway" in taipei)
+        assertFalse(taipei.any { it.contains("Kaohsiung") })
+    }
+
+    @Test
+    fun alongRouteKeepsOnlySlowSegmentsOnTheRoute() {
+        val path = listOf(LatLon(25.0, 121.5), LatLon(25.01, 121.5))
+        val onRouteJam = TrafficSegment(listOf(LatLon(25.002, 121.5), LatLon(25.004, 121.5)), TrafficLevel.JAM)
+        val onRouteFree = TrafficSegment(listOf(LatLon(25.002, 121.5), LatLon(25.004, 121.5)), TrafficLevel.FREE)
+        val farJam = TrafficSegment(listOf(LatLon(25.002, 121.52), LatLon(25.004, 121.52)), TrafficLevel.JAM)
+        assertEquals(listOf(onRouteJam), TrafficArea.alongRoute(listOf(onRouteJam, onRouteFree, farJam), path))
+    }
+}
