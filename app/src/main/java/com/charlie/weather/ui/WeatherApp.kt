@@ -290,10 +290,12 @@ fun WeatherApp(
     LaunchedEffect(journeysVersion) { garage = AppSettings(context).garage }
     val garageInfo = remember(garage, journeys) { garageSummary(garage, journeys) }
     var showGarage by rememberSaveable { mutableStateOf(false) }
-    var dismissedParking by remember { mutableStateOf(AppSettings(context).dismissedParkingJourney) }
-    val parking = remember(journeys, cities, dismissedParking) {
+    var showParkingCard by remember { mutableStateOf(AppSettings(context).showParkingCard) }
+    LaunchedEffect(settingsVersion) { showParkingCard = AppSettings(context).showParkingCard }
+    val parking = remember(journeys, cities, showParkingCard) {
+        if (!showParkingCard) return@remember null
         val homes = cities.filter { it.label == Commute.HOME }.map { LatLon(it.latitude, it.longitude) }
-        Parking.spot(journeys, homes, dismissedParking)
+        Parking.spot(journeys, homes)
     }
     var parkingAddress by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(parking?.journeyId) {
@@ -338,7 +340,8 @@ fun WeatherApp(
 
     // 狀態列圖示：淺色畫面用深色圖示；晚上的天氣頁與騎乘中畫面是深色底，改用白色圖示
     val view = androidx.compose.ui.platform.LocalView.current
-    val darkScreen = (showRide && live != null) ||
+    // 騎乘中畫面白天是淺色地圖、日落後深色
+    val darkScreen = (showRide && live?.let { rideIsNight(it, System.currentTimeMillis()) } == true) ||
         (tab == Tab.WEATHER && cities.getOrNull(pagerState.currentPage)?.let { weather[it.id]?.weather?.current?.isDay } == false)
     androidx.compose.runtime.SideEffect {
         (view.context as? android.app.Activity)?.window?.let { window ->
@@ -475,9 +478,9 @@ fun WeatherApp(
                         parking = parking,
                         parkingAddress = parkingAddress,
                         onNavigateParking = { spot -> openMapsUri(context, Parking.navigationUri(spot)) },
-                        onDismissParking = { spot ->
-                            dismissedParking = spot.journeyId
-                            AppSettings(context).dismissedParkingJourney = spot.journeyId
+                        onDismissParking = {
+                            showParkingCard = false
+                            AppSettings(context).showParkingCard = false
                         },
                     )
                 }
@@ -713,7 +716,6 @@ fun WeatherApp(
                         keepScreenOn = remember(settingsVersion) { AppSettings(context).keepScreenOnRiding },
                         onPause = { RideService.pause(context) },
                         onResume = { RideService.resume(context) },
-                        onNavigate = RideService.currentRoute()?.takeIf { live != null }?.let { data -> { openNavigation(context, data) } },
                     )
                 }
             }

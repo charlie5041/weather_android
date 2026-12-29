@@ -1,5 +1,12 @@
 package com.charlie.weather.ui
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,46 +23,57 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Text
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.TextAutoSize
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
-import kotlinx.coroutines.delay
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.charlie.weather.data.GpsSignal
+import com.charlie.weather.data.LatLon
 import com.charlie.weather.data.LiveRide
+import com.charlie.weather.data.NavGuide
+import com.charlie.weather.data.NavInstruction
+import com.charlie.weather.data.SunClock
+import com.charlie.weather.data.TurnKind
 import com.charlie.weather.ui.theme.Palette
+import kotlinx.coroutines.delay
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Locale
-
-private val LiveGreen = Palette.RideLive
-private val LiveCamera = Palette.RideCamera
-private val LiveSecondary = Palette.RideInk2
-/** 騎乘中畫面維持深色（晚上騎車不刺眼），用自己的深色面板，不用淺色主題的 PanelColor */
-private val RidePanel = Palette.RidePanel
-
-private val LivePaused = Palette.RidePaused
+import kotlin.math.ceil
 
 private fun liveLabel(live: LiveRide) = when {
     live.paused -> "已暫停"
@@ -141,9 +159,33 @@ fun LiveBar(live: LiveRide, onOpen: () -> Unit, onStop: () -> Unit, modifier: Mo
     }
 }
 
+
+/** 騎乘畫面要不要用深色：所在位置日落後到日出前（還沒有位置時用路線起點，再沒有用台北） */
+fun rideIsNight(live: LiveRide, now: Long): Boolean {
+    val where = live.position ?: live.navPath?.firstOrNull() ?: LatLon(25.04, 121.56)
+    return SunClock.isNight(where, Instant.ofEpochMilli(now))
+}
+
+/** 騎乘畫面的顏色：白天淺色毛玻璃、晚上深色 */
+private class RideColors(val dark: Boolean) {
+    val glass = if (dark) Color(0xE61C1C1E) else Color(0xE6FFFFFF)
+    val ink = if (dark) Color(0xFFF1F5F9) else Palette.Ink
+    val ink2 = if (dark) Color(0xFFCBD5E1) else Palette.Ink2
+    val card = if (dark) Color(0xFF0C4A6E) else Palette.Primary
+    val thenRow = if (dark) Color(0xFF111827) else Color.White
+    val mapPlaceholder = if (dark) Color(0xFF111827) else Color(0xFFE8EEF4)
+    val puck = if (dark) Color(0xFF0284C7) else Palette.Primary
+    val softButton = if (dark) Color(0xFF2C2C2E) else Color(0xFFF1F5F9)
+    val danger = if (dark) Color(0xFF7F1D1D) else Palette.DangerSoft
+    val dangerInk = if (dark) Color(0xFFFECACA) else Palette.DangerInk
+}
+
 /**
- * 騎乘中畫面：只放路上需要的資訊（前方天氣、最近的測速照相、時速、里程、時間、爬升、GPS 訊號），
- * 「回報測速」「暫停」「結束」做成大按鈕，戴手套也不容易按錯。
+ * 騎乘中畫面（地圖版）：整個畫面是地圖，跟著目前位置與行進方向轉。
+ * 有目的地時上方是轉彎卡（轉彎方向、距離、路名、接著的轉彎、目前時速）；
+ * 測速照相接近時轉彎卡下面多一條橘色提醒，畫面四邊有橘色流光。
+ * 底部一條小欄（抵達時間、剩幾分鐘、剩幾公里；沒有目的地時是騎乘時間、里程、爬升），
+ * 點一下展開暫停、結束、路線總覽、收起。
  */
 @Composable
 fun RideScreen(
@@ -156,9 +198,9 @@ fun RideScreen(
     /** 記錄足跡時才有：暫停與繼續 */
     onPause: (() -> Unit)? = null,
     onResume: (() -> Unit)? = null,
-    /** 有目的地時：切回 Google 地圖導航 */
-    onNavigate: (() -> Unit)? = null,
     clock: () -> Long = System::currentTimeMillis,
+    /** 截圖測試裡沒有地圖引擎，只畫底色 */
+    showMap: Boolean = true,
 ) {
     // 時速與 GPS 訊號要隨時判斷是否過時，所以沒在記錄足跡時也每秒更新
     val now = rememberNow(!live.paused, clock)
@@ -167,129 +209,435 @@ fun RideScreen(
         view.keepScreenOn = keepScreenOn
         onDispose { view.keepScreenOn = false }
     }
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(Palette.RideBackground)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp),
-    ) {
-        Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(liveLabel(live), color = if (live.paused) LivePaused else LiveGreen, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                live.routeName?.let { Text(it, color = LiveSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-            }
-            live.gps(now)?.let { GpsChip(it) }
-            IconButton(onClick = onClose) {
-                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "收起", tint = Color.White)
-            }
-        }
-        Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Text(live.title, color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Black, lineHeight = 40.sp)
-            Text(live.detail, color = LiveSecondary, fontSize = 16.sp, lineHeight = 22.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Metric("目前時速", live.speedKmh(now)?.toString() ?: "–", "公里/時", Modifier.weight(1f))
-                live.recordedKm?.let { Metric("距離", "%.1f".format(Locale.US, it), "公里", Modifier.weight(1f)) }
-            }
-            if (live.startedAt != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Metric("時間", clockLabel(live.movingMs(now)), "", Modifier.weight(1f))
-                    Metric("爬升", live.climbM?.let { "%.0f".format(Locale.US, it) } ?: "–", "公尺", Modifier.weight(1f))
-                }
-            }
-            live.camera?.let { camera ->
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(LiveCamera.copy(alpha = 0.15f))
-                        .border(1.dp, LiveCamera.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                        .padding(14.dp),
-                ) {
-                    Text(camera, color = LiveCamera, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    live.cameraDetail?.takeIf { it.isNotBlank() }?.let { Text(it, color = Color.White, fontSize = 15.sp) }
-                }
-            }
-        }
-        Column(Modifier.padding(top = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            onNavigate?.let { BigButton("回到導航", NavigateBlue, Color.White, it) }
-            if (!live.paused) onReportCamera?.let { BigButton("回報測速", LiveCamera, Color.Black, it) }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                val toggle = if (live.paused) onResume else onPause
-                if (live.startedAt != null && toggle != null) {
-                    BigButton(
-                        if (live.paused) "繼續" else "暫停",
-                        if (live.paused) LiveGreen else RidePanel,
-                        if (live.paused) Color.Black else Color.White,
-                        toggle,
-                        Modifier.weight(1f),
-                    )
-                }
-                BigButton("結束", RidePanel, Color.White, onStop, Modifier.weight(1f))
-            }
-        }
-    }
-}
-
-@Composable
-private fun Metric(label: String, value: String, unit: String, modifier: Modifier = Modifier) {
-    Column(modifier.clip(RoundedCornerShape(16.dp)).background(RidePanel).padding(horizontal = 14.dp, vertical = 10.dp)) {
-        Text(label, color = LiveSecondary, fontSize = 13.sp)
-        Row(verticalAlignment = Alignment.Bottom) {
-            // 停紅燈時一眼看得到：數字 40sp，太長時自動縮小，不會換行
-            BasicText(
-                value,
-                style = TextStyle(color = Palette.RideInk, fontWeight = FontWeight.SemiBold),
-                maxLines = 1,
-                softWrap = false,
-                autoSize = TextAutoSize.StepBased(minFontSize = 24.sp, maxFontSize = 40.sp),
-                modifier = Modifier.weight(1f, fill = false),
+    val night = remember(now / 60_000, live.position == null) { rideIsNight(live, now) }
+    val colors = remember(night) { RideColors(night) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var overview by rememberSaveable { mutableStateOf(false) }
+    val density = LocalDensity.current
+    val puckFraction = 0.66f
+    Box(Modifier.fillMaxSize().background(colors.mapPlaceholder)) {
+        if (showMap) {
+            RideMap(
+                position = live.position,
+                bearing = live.bearing,
+                route = live.navPath,
+                dark = night,
+                overview = overview,
+                puckFraction = puckFraction,
+                topInsetPx = with(density) { 260.dp.roundToPx() },
+                bottomInsetPx = with(density) { 170.dp.roundToPx() },
+                modifier = Modifier.fillMaxSize(),
             )
-            if (unit.isNotEmpty()) Text(" $unit", color = LiveSecondary, fontSize = 14.sp, maxLines = 1, modifier = Modifier.padding(bottom = 8.dp))
+        }
+        if (live.position != null && !overview) {
+            Puck(colors, Modifier.align(BiasAlignment(0f, puckFraction * 2 - 1)))
+        }
+        if (live.camera != null) CameraGlow(Modifier.fillMaxSize())
+
+        Column(
+            Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            val nav = live.nav
+            if (nav != null) {
+                TurnCard(nav, live.speedKmh(now), live.camera, live.navNote, colors)
+                AheadCard("沿路前方", live.title, live.detail, colors, Modifier.fillMaxWidth(0.68f))
+            } else {
+                Row(verticalAlignment = Alignment.Top) {
+                    AheadCard(
+                        label = if (live.routeName != null) "沿路前方" else liveLabel(live),
+                        title = live.title,
+                        detail = live.navNote?.let { "$it\n${live.detail}" } ?: live.detail,
+                        colors = colors,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    SpeedChip(live.speedKmh(now), colors)
+                }
+                live.camera?.let { CameraStrip(it, Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))) }
+            }
+        }
+
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                live.gps(now)?.let { GpsChip(it, colors) }
+                Spacer(Modifier.weight(1f))
+                if (!live.paused) onReportCamera?.let { ReportButton(it) }
+            }
+            BottomBar(
+                live = live,
+                now = now,
+                colors = colors,
+                expanded = expanded,
+                onToggle = { expanded = !expanded },
+                onPause = if (live.startedAt != null) (if (live.paused) onResume else onPause) else null,
+                onStop = onStop,
+                onOverview = if ((live.navPath?.size ?: 0) >= 2) ({ overview = !overview }) else null,
+                overview = overview,
+                onClose = onClose,
+            )
         }
     }
 }
 
-/** GPS 訊號：綠（良好）、黃（普通）、橘（弱）、灰（搜尋中） */
+/** 目前位置：地圖是行進方向朝上，箭頭固定朝上 */
 @Composable
-private fun GpsChip(signal: GpsSignal) {
-    val color = when (signal) {
-        GpsSignal.GOOD -> LiveGreen
-        GpsSignal.FAIR -> LivePaused
-        GpsSignal.WEAK -> LiveCamera
-        GpsSignal.SEARCHING -> LiveSecondary
+private fun Puck(colors: RideColors, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .size(46.dp)
+            .shadow(6.dp, CircleShape)
+            .clip(CircleShape)
+            .background(Color.White)
+            .padding(4.dp)
+            .clip(CircleShape)
+            .background(colors.puck)
+            .semantics { contentDescription = "目前位置" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(20.dp)) {
+            val p = Path().apply {
+                moveTo(size.width / 2, 0f)
+                lineTo(size.width, size.height)
+                lineTo(size.width / 2, size.height * 0.72f)
+                lineTo(0f, size.height)
+                close()
+            }
+            drawPath(p, Color.White)
+        }
     }
+}
+
+@Composable
+private fun TurnCard(nav: NavInstruction, speed: Int?, camera: String?, note: String?, colors: RideColors) {
+    Column(Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(22.dp)).clip(RoundedCornerShape(22.dp)).background(colors.card)) {
+        Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                TurnArrow(nav.kind, Color.White, Modifier.size(48.dp))
+                val (value, unit) = NavGuide.shortDistance(nav.distanceM)
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(value, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
+                    Text(" $unit", color = Color.White, fontSize = 13.sp, maxLines = 1, softWrap = false, modifier = Modifier.padding(bottom = 4.dp))
+                }
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(nav.primary, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Black, lineHeight = 29.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                nav.toward?.let { Text(it, color = Color.White.copy(alpha = 0.85f), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                BasicText(
+                    speed?.toString() ?: "–",
+                    style = TextStyle(color = Color.White, fontWeight = FontWeight.Black, fontSize = 34.sp),
+                    maxLines = 1,
+                )
+                Text("公里/時", color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
+            }
+        }
+        val thenText = note ?: nav.then
+        if (thenText != null) {
+            Row(
+                Modifier.fillMaxWidth().background(colors.thenRow).padding(horizontal = 16.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(if (note != null) "" else "接著", color = colors.ink2, fontSize = 13.sp)
+                if (note == null) {
+                    nav.thenKind?.let {
+                        Spacer(Modifier.width(8.dp))
+                        TurnArrow(it, colors.ink, Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(thenText, color = colors.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        camera?.let { CameraStrip(it, Modifier.fillMaxWidth()) }
+    }
+}
+
+/** 測速照相提醒：橘底深色字（對比 6:1 以上，大太陽下也看得清楚） */
+@Composable
+private fun CameraStrip(text: String, modifier: Modifier = Modifier) {
     Row(
-        Modifier
-            .clip(RoundedCornerShape(50))
-            .background(color.copy(alpha = 0.16f))
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+        modifier.background(Palette.Camera).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(7.dp).clip(CircleShape).background(color))
-        Spacer(Modifier.width(6.dp))
-        Text(signal.label, color = color, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        CameraIcon(Palette.Ink, Modifier.size(20.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(text.removePrefix("📷").trim(), color = Palette.Ink, fontSize = 17.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
-private fun BigButton(text: String, background: Color, color: Color, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun CameraIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = w * 0.11f, join = StrokeJoin.Round)
+        drawRoundRect(color, topLeft = Offset(w * 0.06f, h * 0.28f), size = Size(w * 0.88f, h * 0.6f), cornerRadius = CornerRadius(w * 0.12f), style = stroke)
+        drawLine(color, Offset(w * 0.34f, h * 0.2f), Offset(w * 0.66f, h * 0.2f), strokeWidth = w * 0.11f, cap = StrokeCap.Round)
+        drawCircle(color, radius = w * 0.17f, center = Offset(w / 2, h * 0.58f), style = stroke)
+    }
+}
+
+/**
+ * 轉彎箭頭：直走、稍向、轉、急轉依角度畫；迴轉畫成 U 形；抵達畫圓點；圓環畫圈加箭頭。
+ */
+@Composable
+private fun TurnArrow(kind: TurnKind, color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier.semantics { contentDescription = NavGuide.verb(kind) }) {
+        val w = size.width
+        val h = size.height
+        val stroke = w * 0.13f
+        fun head(tip: Offset, angleDeg: Float) {
+            val a = Math.toRadians(angleDeg.toDouble())
+            val len = w * 0.26f
+            val back = Offset(tip.x - (len * kotlin.math.sin(a)).toFloat(), tip.y + (len * kotlin.math.cos(a)).toFloat())
+            val px = (len * 0.62f * kotlin.math.cos(a)).toFloat()
+            val py = (len * 0.62f * kotlin.math.sin(a)).toFloat()
+            drawPath(
+                Path().apply {
+                    moveTo(tip.x, tip.y)
+                    lineTo(back.x + px, back.y + py)
+                    lineTo(back.x - px, back.y - py)
+                    close()
+                },
+                color,
+            )
+        }
+        when (kind) {
+            TurnKind.ARRIVE -> {
+                drawCircle(color, radius = w * 0.3f, center = Offset(w / 2, h * 0.42f), style = Stroke(stroke))
+                drawCircle(color, radius = w * 0.1f, center = Offset(w / 2, h * 0.42f))
+                drawLine(color, Offset(w / 2, h * 0.72f), Offset(w / 2, h * 0.95f), strokeWidth = stroke, cap = StrokeCap.Round)
+            }
+            TurnKind.UTURN -> {
+                val path = Path().apply {
+                    moveTo(w * 0.68f, h * 0.95f)
+                    lineTo(w * 0.68f, h * 0.42f)
+                    cubicTo(w * 0.68f, h * 0.08f, w * 0.28f, h * 0.08f, w * 0.28f, h * 0.42f)
+                    lineTo(w * 0.28f, h * 0.62f)
+                }
+                drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                head(Offset(w * 0.28f, h * 0.82f), 180f)
+            }
+            TurnKind.ROUNDABOUT -> {
+                drawCircle(color, radius = w * 0.2f, center = Offset(w / 2, h * 0.5f), style = Stroke(stroke))
+                drawLine(color, Offset(w / 2, h * 0.95f), Offset(w / 2, h * 0.7f), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(color, Offset(w * 0.64f, h * 0.36f), Offset(w * 0.78f, h * 0.22f), strokeWidth = stroke, cap = StrokeCap.Round)
+                head(Offset(w * 0.9f, h * 0.1f), 45f)
+            }
+            else -> {
+                val angle = when (kind) {
+                    TurnKind.SLIGHT_RIGHT, TurnKind.KEEP_RIGHT, TurnKind.MERGE -> 45f
+                    TurnKind.RIGHT -> 90f
+                    TurnKind.SHARP_RIGHT -> 135f
+                    TurnKind.SLIGHT_LEFT, TurnKind.KEEP_LEFT -> -45f
+                    TurnKind.LEFT -> -90f
+                    TurnKind.SHARP_LEFT -> -135f
+                    else -> 0f
+                }
+                val corner = Offset(w / 2, if (angle == 0f) h * 0.3f else h * 0.5f)
+                drawLine(color, Offset(w / 2, h * 0.95f), corner, strokeWidth = stroke, cap = StrokeCap.Round)
+                val a = Math.toRadians(angle.toDouble())
+                val len = if (angle == 0f) 0f else w * 0.26f
+                val end = Offset(corner.x + (len * kotlin.math.sin(a)).toFloat(), corner.y - (len * kotlin.math.cos(a)).toFloat())
+                if (len > 0f) drawLine(color, corner, end, strokeWidth = stroke, cap = StrokeCap.Round)
+                val tipLen = w * 0.2f
+                val tip = Offset(end.x + (tipLen * kotlin.math.sin(a)).toFloat(), end.y - (tipLen * kotlin.math.cos(a)).toFloat())
+                head(tip, angle)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AheadCard(label: String, title: String, detail: String, colors: RideColors, modifier: Modifier = Modifier) {
+    Column(modifier.shadow(4.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(colors.glass).padding(horizontal = 14.dp, vertical = 10.dp)) {
+        Text(label, color = colors.ink2, fontSize = 12.sp)
+        Text(title, color = colors.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (detail.isNotBlank()) Text(detail, color = colors.ink2, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun SpeedChip(speed: Int?, colors: RideColors) {
+    Column(
+        Modifier.shadow(4.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(colors.glass).padding(horizontal = 14.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(speed?.toString() ?: "–", color = colors.ink, fontSize = 34.sp, fontWeight = FontWeight.Black, lineHeight = 38.sp)
+        Text("公里/時", color = colors.ink2, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun ReportButton(onClick: () -> Unit) {
+    Text(
+        "回報測速",
+        color = Palette.Ink,
+        fontSize = 16.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .shadow(4.dp, RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(24.dp))
+            .background(Palette.Accent)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 13.dp),
+    )
+}
+
+@Composable
+private fun BottomBar(
+    live: LiveRide,
+    now: Long,
+    colors: RideColors,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onPause: (() -> Unit)?,
+    onStop: () -> Unit,
+    onOverview: (() -> Unit)?,
+    overview: Boolean,
+    onClose: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .shadow(6.dp, RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(20.dp))
+            .background(colors.glass)
+            .clickable(role = Role.Button, onClickLabel = if (expanded) "收起選單" else "打開暫停與結束", onClick = onToggle)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Box(Modifier.align(Alignment.CenterHorizontally).size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(colors.ink2.copy(alpha = 0.4f)))
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp)) {
+            barCells(live, now).forEach { (value, label) ->
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(value, color = colors.ink, fontSize = 22.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
+                    Text(label, color = colors.ink2, fontSize = 12.sp, maxLines = 1)
+                }
+            }
+        }
+        if (expanded) {
+            Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                onPause?.let { PanelButton(if (live.paused) "繼續" else "暫停", colors.softButton, colors.ink, it, Modifier.weight(1f)) }
+                PanelButton("結束", colors.danger, colors.dangerInk, onStop, Modifier.weight(1f))
+            }
+            Row(Modifier.padding(top = 10.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                onOverview?.let { PanelButton(if (overview) "跟著我" else "路線總覽", colors.softButton, colors.ink, it, Modifier.weight(1f)) }
+                PanelButton("收起畫面", colors.softButton, colors.ink, onClose, Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+/** 底部欄的三格：有轉彎指示時是抵達時間、剩幾分鐘、剩幾公里；否則是騎乘時間、里程、爬升 */
+private fun barCells(live: LiveRide, now: Long): List<Pair<String, String>> {
+    val nav = live.nav
+    if (nav != null) {
+        val eta = Instant.ofEpochMilli(now + (nav.remainingMinutes * 60_000).toLong()).atZone(ZoneId.systemDefault())
+        return listOf(
+            "%02d:%02d".format(Locale.US, eta.hour, eta.minute) to "抵達",
+            "%.0f".format(Locale.US, ceil(nav.remainingMinutes)) to "分鐘",
+            "%.1f".format(Locale.US, nav.remainingM / 1000) to "公里",
+        )
+    }
+    if (live.paused) return listOf("已暫停" to clockLabel(live.movingMs(now)), "%.1f".format(Locale.US, live.recordedKm ?: 0.0) to "公里")
+    return listOf(
+        (if (live.startedAt != null) clockLabel(live.movingMs(now)) else "–") to "騎乘時間",
+        (live.recordedKm?.let { "%.1f".format(Locale.US, it) } ?: "–") to "公里",
+        (live.climbM?.let { "%.0f".format(Locale.US, it) } ?: "–") to "爬升 公尺",
+    )
+}
+
+@Composable
+private fun PanelButton(text: String, background: Color, color: Color, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Text(
         text,
         color = color,
-        fontSize = 20.sp,
+        fontSize = 17.sp,
         fontWeight = FontWeight.Bold,
         textAlign = TextAlign.Center,
         modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 64.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(14.dp))
             .background(background)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(vertical = 20.dp),
+            .padding(vertical = 15.dp),
     )
+}
+
+/** GPS 訊號：三格訊號＋文字；綠（良好）、黃（普通）、橘（弱）、灰（搜尋中） */
+@Composable
+private fun GpsChip(signal: GpsSignal, colors: RideColors) {
+    val color = when (signal) {
+        GpsSignal.GOOD -> Palette.Live
+        GpsSignal.FAIR -> Palette.Warn
+        GpsSignal.WEAK -> Palette.Camera
+        GpsSignal.SEARCHING -> colors.ink2
+    }
+    val bars = when (signal) {
+        GpsSignal.GOOD -> 3
+        GpsSignal.FAIR -> 2
+        GpsSignal.WEAK -> 1
+        GpsSignal.SEARCHING -> 0
+    }
+    Row(
+        Modifier
+            .shadow(3.dp, RoundedCornerShape(50))
+            .clip(RoundedCornerShape(50))
+            .background(colors.glass)
+            .padding(horizontal = 12.dp, vertical = 7.dp)
+            .semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Canvas(Modifier.size(width = 14.dp, height = 12.dp)) {
+            val bw = size.width / 4
+            for (i in 0 until 3) {
+                val bh = size.height * (i + 1) / 3
+                drawRoundRect(
+                    if (i < bars) color else colors.ink2.copy(alpha = 0.3f),
+                    topLeft = Offset(i * bw * 1.5f, size.height - bh),
+                    size = Size(bw, bh),
+                    cornerRadius = CornerRadius(bw / 3),
+                )
+            }
+        }
+        Spacer(Modifier.width(6.dp))
+        Text(signal.label, color = colors.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/**
+ * 測速照相接近時畫面四邊的橘色流光（像 Gemini 的邊框）：顏色沿著邊繞圈，約 1.6 秒亮暗一次。
+ * 系統開了「移除動畫」時只留不動的橘色光。
+ */
+@Composable
+private fun CameraGlow(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val animationsOff = remember(context) {
+        android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    }
+    val transition = rememberInfiniteTransition(label = "camera-glow")
+    val angle by transition.animateFloat(0f, 360f, infiniteRepeatable(tween(3500, easing = LinearEasing)), label = "angle")
+    val pulse by transition.animateFloat(0.75f, 0.4f, infiniteRepeatable(tween(1600), RepeatMode.Reverse), label = "pulse")
+    val colors = intArrayOf(0xFFF97316.toInt(), 0xFFFDBA74.toInt(), 0xFFF59E0B.toInt(), 0xFFEA580C.toInt(), 0xFFFB923C.toInt(), 0xFFFFEDD5.toInt(), 0xFFF97316.toInt())
+    Canvas(modifier) {
+        val a = if (animationsOff) 0f else angle
+        val alpha = if (animationsOff) 0.75f else pulse
+        val shader = android.graphics.SweepGradient(size.width / 2, size.height / 2, colors, null).apply {
+            setLocalMatrix(android.graphics.Matrix().apply { setRotate(a, size.width / 2, size.height / 2) })
+        }
+        val brush = ShaderBrush(shader)
+        // 由外往內三層，越內越淡，看起來是柔和的一圈光
+        listOf(20.dp to 0.3f, 12.dp to 0.55f, 5.dp to 1f).forEach { (width, strength) ->
+            val px = width.toPx()
+            drawRect(brush, topLeft = Offset(px / 2, px / 2), size = Size(size.width - px, size.height - px), alpha = alpha * strength, style = Stroke(px))
+        }
+    }
 }

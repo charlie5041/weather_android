@@ -229,17 +229,16 @@ object Parking {
     const val HOME_RADIUS_M = 150.0
 
     /**
-     * 最近一趟足跡的終點；太久以前、在住家附近、或使用者關掉的那一趟都不顯示。
+     * 最近一趟足跡的終點；太久以前或在住家附近不顯示（要不要顯示卡片由設定開關決定）。
      * [homes] 是標籤為「住家」的自訂地點。
      */
     fun spot(
         journeys: List<Journey>,
         homes: List<LatLon>,
-        dismissedJourneyId: String?,
         now: Long = System.currentTimeMillis(),
     ): ParkingSpot? {
         val latest = journeys.maxByOrNull { it.endTime } ?: return null
-        if (latest.id == dismissedJourneyId || now - latest.endTime > MAX_AGE_MS) return null
+        if (now - latest.endTime > MAX_AGE_MS) return null
         val end = latest.points.lastOrNull() ?: return null
         val position = LatLon(end.latitude, end.longitude)
         if (homes.any { Track.distanceKm(it, position) * 1000 <= HOME_RADIUS_M }) return null
