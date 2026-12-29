@@ -170,6 +170,11 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean("auto_resume", true)
         set(value) = prefs.edit().putBoolean("auto_resume", value).apply()
 
+    /** 停下來幾分鐘自動暫停；0 是預設（記錄足跡 5 分鐘、直接出發 10 分鐘） */
+    var autoPauseMinutes: Int
+        get() = prefs.getInt("auto_pause_minutes", 0).takeIf { it in AutoPause.OPTIONS } ?: 0
+        set(value) = prefs.edit().putInt("auto_pause_minutes", value).apply()
+
     /** 已經詢問過體能活動權限（自動繼續用），只主動問一次 */
     var askedActivityPermission: Boolean
         get() = prefs.getBoolean("asked_activity_permission", false)
