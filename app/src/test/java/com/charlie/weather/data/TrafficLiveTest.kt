@@ -68,6 +68,8 @@ class TrafficLiveTest {
             {"SectionID":"L_A","LinkIDs":[{"LinkID":"A"}],"CongestionLevelID":"RoadClass6_default","CongestionLevel":"6","TravelSpeed":18},
             {"SectionID":"L_B","LinkIDs":[{"LinkID":"B"}],"CongestionLevelID":"RoadClass6_default","CongestionLevel":"6","TravelSpeed":16},
             {"SectionID":"L_C","LinkIDs":[{"LinkID":"C"}],"CongestionLevelID":"RoadClass6_default","CongestionLevel":"6","TravelSpeed":16},
+            {"SectionID":"L_E","LinkIDs":[{"LinkID":"E"}],"CongestionLevelID":"RoadClass6_default","CongestionLevel":"6","TravelSpeed":8},
+            {"SectionID":"L_F","LinkIDs":[{"LinkID":"F"}],"CongestionLevelID":"RoadClass6_default","CongestionLevel":"6","TravelSpeed":19},
             {"SectionID":"L_D","LinkIDs":[{"LinkID":"A"}],"CongestionLevelID":"RoadClass6_default","CongestionLevel":"-1","TravelSpeed":0}]"""
         fun lane(speed: Int, occupancy: Int, volume: Int) = """{"Speed":$speed,"Occupancy":$occupancy,"Vehicles":[{"VehicleType":"S","Volume":$volume}]}"""
         fun vd(link: String, lanes: String, status: Int = 0, time: String = "2026-12-29T23:06:00+08:00") =
@@ -76,12 +78,16 @@ class TrafficLiveTest {
             ${vd("A", "${lane(59, 1, 5)},${lane(71, 1, 3)},${lane(68, 1, 2)}")},
             ${vd("A", lane(-99, -99, 0))},
             ${vd("B", "${lane(47, 2, 2)},${lane(9, 0, 12)}")},
+            ${vd("E", "${lane(0, 0, 0)},${lane(0, 0, 0)}")},
+            ${vd("F", lane(0, 0, 19))},
             ${vd("C", lane(50, 1, 1), time = "2026-12-29T19:06:00+08:00")},
             ${vd("C", lane(50, 1, 1), status = 1)}]}"""
-        val occupancy = TdxTraffic.parseOccupancy(detectors, lateNight)
-        val checked = TdxTraffic.parseLive("City/Taipei", live, lateNight).mapValues { TdxTraffic.verified(it.value, occupancy).level }
+        val occupancy = TdxTraffic.parseDetectors(detectors, lateNight)
+        val checked = TdxTraffic.parseLive("City/Taipei", live, lateNight).mapValues { TdxTraffic.verified(it.value, occupancy)?.level }
         // A 車道是空的；B 佔用率寫 0 但 12 輛車以 9 公里／時通過，是真的塞；C 只有過時與故障的資料，照發布的級別；D 是封閉
-        assertEquals(mapOf("L_A" to TrafficLevel.FREE, "L_B" to TrafficLevel.JAM, "L_C" to TrafficLevel.JAM, "L_D" to TrafficLevel.JAM), checked)
+        // E 一輛車都沒量到，當成沒資料；F 有 19 輛車但車速和佔用率都是 0，偵測器不可信，照發布的級別
+        val jam = TrafficLevel.JAM
+        assertEquals(mapOf("L_A" to TrafficLevel.FREE, "L_B" to jam, "L_C" to jam, "L_D" to jam, "L_E" to null, "L_F" to jam), checked)
     }
 
     @Test

@@ -29,6 +29,9 @@ data class TrafficSegment(
 /** 一個路段的即時狀況 */
 data class LiveSection(val level: TrafficLevel, val speedKmh: Double? = null, val linkIds: List<String> = emptyList())
 
+/** 一個道路連結上的偵測器：最滿車道的佔用率（%）與這一分鐘通過的車數 */
+data class Detector(val occupancy: Double, val vehicles: Int)
+
 /** 路線上車多或壅塞的一段：[fromM]～[toM] 是離起點幾公尺，[delayMinutes] 是比原本預估多花的時間 */
 data class RouteTraffic(
     val points: List<LatLon>,
@@ -68,7 +71,7 @@ class TdxTraffic(
     private var limitedUntil = 0L
     private val shapes = mutableMapOf<String, Map<String, List<LatLon>>>()
     private val live = mutableMapOf<String, Pair<Long, Map<String, LiveSection>>>()
-    private val occupancy = mutableMapOf<String, Pair<Long, Map<String, Double>>>()
+    private val occupancy = mutableMapOf<String, Pair<Long, Map<String, Detector>>>()
 
     /** 外框（南、西、北、東）內有路況的路段 */
     suspend fun segments(south: Double, west: Double, north: Double, east: Double): TrafficResult = lock.withLock {
@@ -119,7 +122,7 @@ class TdxTraffic(
                 emptyMap()
             }
             here.forEach { (id, section) ->
-                val checked = verified(section, busy)
+                val checked = verified(section, busy) ?: return@forEach
                 result += TrafficSegment(inside.getValue(id), checked.level, checked.speedKmh)
             }
             if (levels.isNotEmpty() && shape.isNotEmpty() && levels.keys.none { it in shape }) failures += "${label(source)}路段代碼對不上"
@@ -156,10 +159,10 @@ class TdxTraffic(
         return levels
     }
 
-    /** 各道路連結目前最滿的車道佔用率（%），來自車輛偵測器 */
-    private suspend fun occupancyOf(source: String): Map<String, Double> {
+    /** 各道路連結的車輛偵測器，2 分鐘快取 */
+    private suspend fun occupancyOf(source: String): Map<String, Detector> {
         occupancy[source]?.takeIf { System.currentTimeMillis() - it.first < LIVE_MS }?.let { return it.second }
-        val found = parseOccupancy(get("$BASE/Live/VD/$source?\$format=JSON&\$select=VDID,LinkFlows,Status,DataCollectTime"), Instant.now())
+        val found = parseDetectors(get("$BASE/Live/VD/$source?\$format=JSON&\$select=VDID,LinkFlows,Status,DataCollectTime"), Instant.now())
         occupancy[source] = System.currentTimeMillis() to found
         return found
     }
@@ -335,18 +338,21 @@ class TdxTraffic(
         /**
          * 發布的路段車速會在車少時偏低：2026-12-29 23:06 西藏路往西發布 18 公里／時（F 級），
          * 同一時間偵測器量到 10 輛車以 59～71 公里／時通過、佔用率 1%。
-         * 真的塞車時車道一定被佔滿，所以偵測器說車道是空的就當順暢；沒有偵測器資料時照發布的級別。
+         * 真的塞車時車道一定被佔滿，所以有車通過而車道是空的就當順暢；
+         * 一輛車都沒量到時，那個車速沒有根據（路是空的，或偵測器沒在送資料），當成沒資料回傳 null。
+         * 沒有偵測器資料時照發布的級別。
          */
-        fun verified(section: LiveSection, occupancy: Map<String, Double>): LiveSection {
+        fun verified(section: LiveSection, detectors: Map<String, Detector>): LiveSection? {
             if (section.level == TrafficLevel.FREE) return section
-            val measured = section.linkIds.mapNotNull { occupancy[it] }.maxOrNull() ?: return section
-            return if (measured <= EMPTY_OCCUPANCY) section.copy(level = TrafficLevel.FREE, speedKmh = null) else section
+            val measured = section.linkIds.mapNotNull { detectors[it] }
+            if (measured.isEmpty() || measured.any { it.occupancy > EMPTY_OCCUPANCY }) return section
+            return if (measured.any { it.vehicles > 0 }) section.copy(level = TrafficLevel.FREE, speedKmh = null) else null
         }
 
         /** 每個道路連結最滿的車道佔用率；故障（-99）的車道不算，佔用率欄位偏低時用車數與車速推算的補上 */
-        fun parseOccupancy(json: String, now: Instant): Map<String, Double> {
+        fun parseDetectors(json: String, now: Instant): Map<String, Detector> {
             val array = items(json)
-            val result = mutableMapOf<String, Double>()
+            val result = mutableMapOf<String, Detector>()
             for (i in 0 until array.length()) {
                 val item = array.optJSONObject(i) ?: continue
                 if (item.optInt("Status", 0) != 0) continue
@@ -364,8 +370,11 @@ class TdxTraffic(
                         if (speed < 0 || occupied < 0) continue
                         val vehicles = lane.optJSONArray("Vehicles")
                         val volume = (0 until (vehicles?.length() ?: 0)).sumOf { vehicles!!.optJSONObject(it)?.optInt("Volume")?.coerceAtLeast(0) ?: 0 }
+                        // 有車通過，車速和佔用率卻都是 0：這條車道量不到，不能當成空的
+                        if (volume > 0 && speed == 0.0 && occupied == 0.0) continue
                         val implied = if (speed > 0) volume * OCCUPANCY_FACTOR / speed else 0.0
-                        result[id] = maxOf(result[id] ?: 0.0, occupied, implied)
+                        val old = result[id]
+                        result[id] = Detector(maxOf(old?.occupancy ?: 0.0, occupied, implied), (old?.vehicles ?: 0) + volume)
                     }
                 }
             }
