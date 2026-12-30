@@ -27,7 +27,10 @@ data class TrafficSegment(
 )
 
 /** 一個路段的即時狀況 */
-data class LiveSection(val level: TrafficLevel, val speedKmh: Double? = null)
+data class LiveSection(val level: TrafficLevel, val speedKmh: Double? = null, val linkIds: List<String> = emptyList())
+
+/** 一個道路連結上的偵測器：最滿車道的佔用率（%）與這一分鐘通過的車數 */
+data class Detector(val occupancy: Double, val vehicles: Int)
 
 /** 路線上車多或壅塞的一段：[fromM]～[toM] 是離起點幾公尺，[delayMinutes] 是比原本預估多花的時間 */
 data class RouteTraffic(
@@ -68,6 +71,7 @@ class TdxTraffic(
     private var limitedUntil = 0L
     private val shapes = mutableMapOf<String, Map<String, List<LatLon>>>()
     private val live = mutableMapOf<String, Pair<Long, Map<String, LiveSection>>>()
+    private val occupancy = mutableMapOf<String, Pair<Long, Map<String, Detector>>>()
 
     /** 外框（南、西、北、東）內有路況的路段 */
     suspend fun segments(south: Double, west: Double, north: Double, east: Double): TrafficResult = lock.withLock {
@@ -100,8 +104,26 @@ class TdxTraffic(
                 failures += "${label(source)}即時格式不符"
                 recent(source) ?: continue
             }
-            levels.forEach { (id, section) ->
-                inside[id]?.let { result += TrafficSegment(it, section.level, section.speedKmh) }
+            val here = levels.filterKeys { it in inside }
+            // 範圍內有車多或壅塞才多查一次偵測器，省次數
+            val busy = if (source in DETECTOR_CITIES && here.values.any { it.level != TrafficLevel.FREE }) {
+                try {
+                    occupancyOf(source)
+                } catch (e: TdxKeyRejected) {
+                    return@withLock TrafficResult(emptyList(), KEY_REJECTED, keyRejected = true)
+                } catch (e: IOException) {
+                    // 次數滿了就一分鐘後再查；其他失敗照發布的級別畫
+                    if ("HTTP 429" in e.message.orEmpty()) failures += "${label(source)}偵測器 HTTP 429"
+                    emptyMap()
+                } catch (e: org.json.JSONException) {
+                    emptyMap()
+                }
+            } else {
+                emptyMap()
+            }
+            here.forEach { (id, section) ->
+                val checked = verified(section, busy) ?: return@forEach
+                result += TrafficSegment(inside.getValue(id), checked.level, checked.speedKmh)
             }
             if (levels.isNotEmpty() && shape.isNotEmpty() && levels.keys.none { it in shape }) failures += "${label(source)}路段代碼對不上"
         }
@@ -132,9 +154,17 @@ class TdxTraffic(
 
     private suspend fun liveOf(source: String): Map<String, LiveSection> {
         live[source]?.takeIf { System.currentTimeMillis() - it.first < if (it.second.isEmpty()) EMPTY_MS else LIVE_MS }?.let { return it.second }
-        val levels = parseLive(source, get("$BASE/Live/$source?\$format=JSON&\$select=SectionID,CongestionLevel,TravelSpeed,DataCollectTime"), Instant.now())
+        val levels = parseLive(source, get("$BASE/Live/$source?\$format=JSON&\$select=SectionID,LinkIDs,CongestionLevelID,CongestionLevel,TravelSpeed,DataCollectTime"), Instant.now())
         live[source] = System.currentTimeMillis() to levels
         return levels
+    }
+
+    /** 各道路連結的車輛偵測器，2 分鐘快取 */
+    private suspend fun occupancyOf(source: String): Map<String, Detector> {
+        occupancy[source]?.takeIf { System.currentTimeMillis() - it.first < LIVE_MS }?.let { return it.second }
+        val found = parseDetectors(get("$BASE/Live/VD/$source?\$format=JSON&\$select=VDID,LinkFlows,Status,DataCollectTime"), Instant.now())
+        occupancy[source] = System.currentTimeMillis() to found
+        return found
     }
 
     private suspend fun accessToken(): String {
@@ -261,13 +291,15 @@ class TdxTraffic(
 
         /**
          * 壅塞級別轉成三級。各機關分的級數不同（2026-12 查 TDX CongestionLevel）：
-         * 國道 1 順暢、2～3 車多、4～5 壅塞；臺北、基隆、桃園是 A～F，A、B 當順暢，C、D 當車多，E、F 當壅塞；
+         * 國道 1 順暢、2～3 車多、4～5 壅塞；基隆、桃園是 A～F，A、B 當順暢，C、D 當車多，E、F 當壅塞；
+         * 臺北一般道路 A～C（30 公里／時以上）順暢、D～E 車多、F（不到 20）壅塞；快速道路見 [expressway]；
          * 省道和其他縣市 1 順暢、2 車多、3 以上壅塞。
          * -1 是道路封閉（當成壅塞）；0、-99（資料不足）或沒有值時不畫。
          */
         fun level(source: String, congestion: Int?): TrafficLevel? {
             val (free, slow) = when (source) {
                 "Freeway" -> 1 to 3
+                TAIPEI -> 3 to 5
                 in LETTER_GRADES -> 2 to 4
                 else -> 1 to 2
             }
@@ -279,6 +311,74 @@ class TdxTraffic(
                 congestion <= slow -> TrafficLevel.SLOW
                 else -> TrafficLevel.JAM
             }
+        }
+
+        private const val TAIPEI = "City/Taipei"
+
+        /** 用車輛偵測器複查車多與壅塞的縣市（2026-12 只查證過臺北） */
+        private val DETECTOR_CITIES = setOf(TAIPEI)
+
+        /** 臺北快速道路的分級代號；它的 D 級是 50～60 公里／時，直接套級別會把正常車流標成車多 */
+        private const val TAIPEI_EXPRESSWAY = "RoadClass2_default"
+        private const val EXPRESSWAY_FREE_KMH = 45.0
+        private const val EXPRESSWAY_JAM_KMH = 25.0
+
+        /** 每條車道的佔用率都不超過這個（%）就不是車多 */
+        private const val EMPTY_OCCUPANCY = 15.0
+
+        /** 一輛車通過偵測器約佔 6 公尺：每分鐘輛數 × 36 ÷ 時速 ＝ 佔用率（%） */
+        private const val OCCUPANCY_FACTOR = 36.0
+
+        private fun expressway(speedKmh: Double): TrafficLevel = when {
+            speedKmh >= EXPRESSWAY_FREE_KMH -> TrafficLevel.FREE
+            speedKmh >= EXPRESSWAY_JAM_KMH -> TrafficLevel.SLOW
+            else -> TrafficLevel.JAM
+        }
+
+        /**
+         * 發布的路段車速會在車少時偏低：2026-12-29 23:06 西藏路往西發布 18 公里／時（F 級），
+         * 同一時間偵測器量到 10 輛車以 59～71 公里／時通過、佔用率 1%。
+         * 真的塞車時車道一定被佔滿，所以有車通過而車道是空的就當順暢；
+         * 一輛車都沒量到時，那個車速沒有根據（路是空的，或偵測器沒在送資料），當成沒資料回傳 null。
+         * 沒有偵測器資料時照發布的級別。
+         */
+        fun verified(section: LiveSection, detectors: Map<String, Detector>): LiveSection? {
+            if (section.level == TrafficLevel.FREE) return section
+            val measured = section.linkIds.mapNotNull { detectors[it] }
+            if (measured.isEmpty() || measured.any { it.occupancy > EMPTY_OCCUPANCY }) return section
+            return if (measured.any { it.vehicles > 0 }) section.copy(level = TrafficLevel.FREE, speedKmh = null) else null
+        }
+
+        /** 每個道路連結最滿的車道佔用率；故障（-99）的車道不算，佔用率欄位偏低時用車數與車速推算的補上 */
+        fun parseDetectors(json: String, now: Instant): Map<String, Detector> {
+            val array = items(json)
+            val result = mutableMapOf<String, Detector>()
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                if (item.optInt("Status", 0) != 0) continue
+                val collected = runCatching { OffsetDateTime.parse(item.optString("DataCollectTime")).toInstant() }.getOrNull()
+                if (collected == null || Duration.between(collected, now).toMinutes() > STALE_MINUTES) continue
+                val flows = item.optJSONArray("LinkFlows") ?: continue
+                for (j in 0 until flows.length()) {
+                    val flow = flows.optJSONObject(j) ?: continue
+                    val id = flow.optString("LinkID").takeIf { it.isNotBlank() } ?: continue
+                    val lanes = flow.optJSONArray("Lanes") ?: continue
+                    for (k in 0 until lanes.length()) {
+                        val lane = lanes.optJSONObject(k) ?: continue
+                        val speed = lane.optDouble("Speed", -1.0)
+                        val occupied = lane.optDouble("Occupancy", -1.0)
+                        if (speed < 0 || occupied < 0) continue
+                        val vehicles = lane.optJSONArray("Vehicles")
+                        val volume = (0 until (vehicles?.length() ?: 0)).sumOf { vehicles!!.optJSONObject(it)?.optInt("Volume")?.coerceAtLeast(0) ?: 0 }
+                        // 有車通過，車速和佔用率卻都是 0：這條車道量不到，不能當成空的
+                        if (volume > 0 && speed == 0.0 && occupied == 0.0) continue
+                        val implied = if (speed > 0) volume * OCCUPANCY_FACTOR / speed else 0.0
+                        val old = result[id]
+                        result[id] = Detector(maxOf(old?.occupancy ?: 0.0, occupied, implied), (old?.vehicles ?: 0) + volume)
+                    }
+                }
+            }
+            return result
         }
 
         /** TDX 的回應是包了一層的物件（資料陣列在其中一個欄位），也接受直接是陣列 */
@@ -303,7 +403,13 @@ class TdxTraffic(
                 val congestion = if (item.has("CongestionLevel")) item.optString("CongestionLevel").toIntOrNull() else null
                 // 沒有車速時是負數或 0；太大的是沒車經過時的預設值
                 val speed = item.optDouble("TravelSpeed").takeIf { it > 0 && it <= 150 }
-                level(source, congestion)?.let { result[id] = LiveSection(it, speed) }
+                val graded = level(source, congestion) ?: continue
+                val closed = congestion == -1
+                val fast = source == TAIPEI && item.optString("CongestionLevelID") == TAIPEI_EXPRESSWAY
+                val links = item.optJSONArray("LinkIDs")
+                // 封閉的路不拿偵測器複查：沒有車正是因為封閉
+                val linkIds = if (closed) emptyList() else (0 until (links?.length() ?: 0)).mapNotNull { links!!.optJSONObject(it)?.optString("LinkID") }
+                result[id] = LiveSection(if (fast && !closed && speed != null) expressway(speed) else graded, speed, linkIds)
             }
             return result
         }
