@@ -390,6 +390,79 @@ class ScreenshotTest {
     }
 
     @Test
+    @Config(qualifiers = "w840dp-h380dp-land-xhdpi")
+    fun rideDriveDrizzleLandscape() = capture("20e_ride_drive_land") {
+        val t0 = 1_760_000_000_000L
+        val here = com.charlie.weather.data.LatLon(25.0, 121.5)
+        val n = 61
+        val radar = com.charlie.weather.data.RainNowcast(
+            java.time.LocalDateTime.of(2026, 12, 29, 18, 30), 121.125, 24.625, 0.0125, n, n,
+            FloatArray(n * n) { k -> if (k % n > 38) 2f else 0.3f },
+        )
+        RideScreen(
+            live = com.charlie.weather.data.LiveRide(
+                null, "足跡記錄中", "關掉螢幕也會繼續記錄；停下來休息可以按暫停。",
+                recordedKm = 0.0, recordOnly = true, startedAt = t0 - 7_000L,
+                gpsAt = t0 - 2_000L, gpsAccuracyM = 6f, showGps = true, position = here,
+                weather = com.charlie.weather.data.NowWeather(temperature = 18.0, weatherCode = 3, rainMm = 0.3, wet = false),
+                radar = radar,
+                nearbyRain = com.charlie.weather.data.RadarNearby.of(radar, here),
+                trafficNote = com.charlie.weather.data.TdxTraffic.KEY_REJECTED,
+            ),
+            onReportCamera = null,
+            onStop = {},
+            onClose = {},
+            clock = { t0 },
+            showMap = false,
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "w840dp-h380dp-land-xhdpi")
+    fun rideNavLandscape() = capture("20f_ride_nav_land") {
+        val t0 = 1_760_000_000_000L
+        RideScreen(
+            live = com.charlie.weather.data.LiveRide(
+                routeName = "中和區 → 內湖區",
+                title = "約 12 分鐘後可能下雨",
+                detail = "大安區一帶 · 降雨機率 70%",
+                speedKmh = 47,
+                gpsAt = t0 - 2_000L,
+                gpsAccuracyM = 6f,
+                showGps = true,
+                camera = "📷 前方 420 公尺測速照相・速限 50",
+                position = com.charlie.weather.data.LatLon(25.0, 121.5),
+                nav = com.charlie.weather.data.NavInstruction(
+                    kind = com.charlie.weather.data.TurnKind.RIGHT,
+                    distanceM = 352.0,
+                    primary = "右轉 中正路",
+                    toward = "往 板橋",
+                    then = "1.1 公里後左轉 民生路",
+                    thenKind = com.charlie.weather.data.TurnKind.LEFT,
+                    remainingM = 9_600.0,
+                    remainingMinutes = 21.0,
+                    offRouteM = 3.0,
+                ),
+                voice = true,
+                cameraLimit = 50,
+                ahead = listOf(
+                    com.charlie.weather.data.AheadItem(com.charlie.weather.data.AheadKind.CAMERA, 0.42, "測速照相", "速限 50"),
+                    com.charlie.weather.data.AheadItem(com.charlie.weather.data.AheadKind.JAM, 1.8, "壅塞", "約慢 3 分鐘"),
+                    com.charlie.weather.data.AheadItem(com.charlie.weather.data.AheadKind.RAIN, 3.2, "開始下雨", "大安區 · 約 08:42"),
+                    com.charlie.weather.data.AheadItem(com.charlie.weather.data.AheadKind.WET_ROAD, 5.0, "路面濕滑", "剛下過雨"),
+                    com.charlie.weather.data.AheadItem(com.charlie.weather.data.AheadKind.ARRIVE, 9.6, "抵達公司", "約 08:55"),
+                ),
+                weather = com.charlie.weather.data.NowWeather(temperature = 18.0, weatherCode = 63, rainMm = 2.4, wet = true),
+            ),
+            onReportCamera = {},
+            onStop = {},
+            onClose = {},
+            clock = { t0 },
+            showMap = false,
+        )
+    }
+
+    @Test
     @Config(qualifiers = "w400dp-h300dp-xhdpi")
     fun liveBar() = capture("21_live_bar") {
         androidx.compose.foundation.layout.Column {

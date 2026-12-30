@@ -61,6 +61,9 @@ class RainNowcast(
         /** 判斷「會淋到雨」的 1 小時雨量門檻（mm） */
         const val WET_MM = 0.5
 
+        /** 地圖從多少雨量開始上色（見 nowcastArgb）；介於兩者之間說「毛毛雨」 */
+        const val DRAWN_MM = 0.1
+
         fun parse(json: String, zone: ZoneId = ZoneId.systemDefault()): RainNowcast? {
             val dataset = JSONObject(json).optJSONObject("cwaopendata")?.optJSONObject("dataset") ?: return null
             val params = dataset.optJSONObject("datasetInfo")?.optJSONObject("parameterSet") ?: return null

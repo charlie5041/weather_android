@@ -17,18 +17,22 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -74,6 +78,7 @@ import com.charlie.weather.data.LiveRide
 import com.charlie.weather.data.NavGuide
 import com.charlie.weather.data.NavInstruction
 import com.charlie.weather.data.NowWeather
+import com.charlie.weather.data.RainNowcast
 import com.charlie.weather.data.RideAhead
 import com.charlie.weather.data.SunClock
 import com.charlie.weather.data.TurnKind
@@ -240,7 +245,11 @@ fun RideScreen(
         overview = free || !overview
         free = false
     })
-    Box(Modifier.fillMaxSize().background(colors.mapPlaceholder)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(colors.mapPlaceholder)) {
+        // 手機橫放：高度放不下上下兩疊卡片，改成左邊一欄放轉彎、沿路前方與底部欄，右邊留給地圖
+        val wide = maxWidth > maxHeight && maxHeight < 600.dp
+        val panel = if (wide) minOf(maxWidth * 0.48f, 400.dp) else 0.dp
+        val screenWidth = maxWidth
         if (showMap) {
             RideMap(
                 position = live.position,
@@ -251,8 +260,8 @@ fun RideScreen(
                 following = !free,
                 onUserMove = { free = true },
                 puckFraction = puckFraction,
-                topInsetPx = with(density) { 260.dp.roundToPx() },
-                bottomInsetPx = with(density) { 170.dp.roundToPx() },
+                topInsetPx = with(density) { (if (wide) 90.dp else 260.dp).roundToPx() },
+                bottomInsetPx = with(density) { (if (wide) 80.dp else 170.dp).roundToPx() },
                 modifier = Modifier.fillMaxSize(),
                 rainSpots = live.rainSpots,
                 rainLines = live.rainLines,
@@ -262,16 +271,17 @@ fun RideScreen(
                 markers = live.markers,
                 radar = live.radar,
                 bottomCardsPx = bottomCards,
+                leftInsetPx = with(density) { panel.roundToPx() },
             )
         }
         if (live.position != null && !overview && !free) {
-            Puck(colors, Modifier.align(BiasAlignment(0f, puckFraction * 2 - 1)))
+            Puck(colors, Modifier.align(BiasAlignment(panel / (screenWidth - PUCK), puckFraction * 2 - 1)))
         }
         // 雨絲：前方預報會下雨的地方（跟著地圖），加上目前位置正在下雨時的位置附近
         val wetHere = live.weather?.wet == true && live.position != null && !overview && !free
         if (wetHere || rainScreen.isNotEmpty()) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
-                val here = Offset(constraints.maxWidth / 2f, constraints.maxHeight * puckFraction)
+                val here = Offset((constraints.maxWidth + with(density) { panel.toPx() }) / 2f, constraints.maxHeight * puckFraction)
                 Precipitation(
                     snow = live.weather?.weatherCode?.let(WeatherCodes::isSnow) == true,
                     centers = rainScreen + listOfNotNull(here.takeIf { wetHere }),
@@ -281,55 +291,35 @@ fun RideScreen(
         }
         if (live.camera != null) CameraGlow(Modifier.fillMaxSize())
 
-        Column(
-            Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            val nav = live.nav
-            if (nav != null) {
-                TurnCard(nav, live.speedKmh(now), live.camera, live.cameraLimit, live.navNote, colors)
-                Row(verticalAlignment = Alignment.Top) {
-                    if (live.ahead.isNotEmpty()) {
-                        AheadList(RideAhead.withNavArrival(live.ahead, live.nav, java.time.LocalDateTime.now()), colors, Modifier.weight(1f))
-                    } else {
-                        AheadCard("沿路前方", live.title, live.detail, colors, Modifier.weight(1f))
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        live.weather?.let { WeatherChip(it, night, colors, onRainView) }
-                        live.voice?.let { VoiceButton(it, colors) { onVoice(!it) } }
-                    }
-                }
-            } else {
-                Row(verticalAlignment = Alignment.Top) {
-                    if (live.ahead.isNotEmpty()) {
-                        AheadList(RideAhead.withNavArrival(live.ahead, live.nav, java.time.LocalDateTime.now()), colors, Modifier.weight(1f))
-                    } else {
-                        val rain = live.nearbyRain
-                        AheadCard(
-                            label = if (live.routeName != null) "沿路前方" else if (rain != null) "${liveLabel(live)}中 · 附近的雨" else liveLabel(live),
-                            title = rain?.title ?: live.title,
-                            detail = rain?.detail ?: live.navNote?.let { "$it\n${live.detail}" } ?: live.detail,
-                            colors = colors,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SpeedChip(live.speedKmh(now), live.cameraLimit.takeIf { live.camera != null }, colors)
-                        live.weather?.let { WeatherChip(it, night, colors, onRainView) }
-                        live.voice?.let { VoiceButton(it, colors) { onVoice(!it) } }
-                    }
-                }
-                live.camera?.let { CameraStrip(it, Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))) }
+        val nav = live.nav
+        val ahead: @Composable (Modifier) -> Unit = { modifier ->
+            val rain = live.nearbyRain.takeIf { nav == null }
+            when {
+                live.ahead.isNotEmpty() -> AheadList(RideAhead.withNavArrival(live.ahead, nav, java.time.LocalDateTime.now()), colors, modifier)
+                nav != null -> AheadCard("沿路前方", live.title, live.detail, colors, modifier)
+                else -> AheadCard(
+                    label = if (live.routeName != null) "沿路前方" else if (rain != null) "${liveLabel(live)}中 · 附近的雨" else liveLabel(live),
+                    title = rain?.title ?: live.title,
+                    detail = rain?.detail ?: live.navNote?.let { "$it\n${live.detail}" } ?: live.detail,
+                    colors = colors,
+                    modifier = modifier,
+                )
             }
         }
-
-        Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bottomCards = it.height }
-                .navigationBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+        // 時速（有轉彎卡時在卡片裡）、天氣、語音
+        val chips: @Composable () -> Unit = {
+            if (nav == null) SpeedChip(live.speedKmh(now), live.cameraLimit.takeIf { live.camera != null }, colors)
+            live.weather?.let { WeatherChip(it, night, colors, onRainView) }
+            live.voice?.let { VoiceButton(it, colors) { onVoice(!it) } }
+        }
+        val turn: @Composable () -> Unit = {
+            nav?.let { TurnCard(it, live.speedKmh(now), live.camera, live.cameraLimit, live.navNote, colors) }
+        }
+        val cameraStrip: @Composable () -> Unit = {
+            if (nav == null) live.camera?.let { CameraStrip(it, Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))) }
+        }
+        // 圖例、路況說明、GPS 與按鈕
+        val controls: @Composable () -> Unit = {
             if (live.radar != null && (overview || free)) RadarLegend(colors)
             live.trafficNote?.let { TrafficNote(it, colors) }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -344,6 +334,8 @@ fun RideScreen(
                 }
                 if (!live.paused) onReportCamera?.let { ReportButton(it) }
             }
+        }
+        val bar: @Composable () -> Unit = {
             BottomBar(
                 live = live,
                 now = now,
@@ -361,15 +353,59 @@ fun RideScreen(
                 onClose = onClose,
             )
         }
+
+        if (wide) {
+            Row(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Column(Modifier.width(panel - 12.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // 放不下時可以捲動，底部欄永遠看得到
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        turn()
+                        cameraStrip()
+                        ahead(Modifier.fillMaxWidth())
+                    }
+                    bar()
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(10.dp)) { chips() }
+                    Spacer(Modifier.weight(1f))
+                    Column(Modifier.fillMaxWidth().onSizeChanged { bottomCards = it.height }, verticalArrangement = Arrangement.spacedBy(10.dp)) { controls() }
+                }
+            }
+        } else {
+            Column(
+                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                turn()
+                Row(verticalAlignment = Alignment.Top) {
+                    ahead(Modifier.weight(1f))
+                    Spacer(Modifier.width(10.dp))
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) { chips() }
+                }
+                cameraStrip()
+            }
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bottomCards = it.height }
+                    .navigationBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                controls()
+                bar()
+            }
+        }
     }
 }
+
+/** 目前位置標記的大小 */
+private val PUCK = 46.dp
 
 /** 目前位置：地圖是行進方向朝上，箭頭固定朝上 */
 @Composable
 private fun Puck(colors: RideColors, modifier: Modifier = Modifier) {
     Box(
         modifier
-            .size(46.dp)
+            .size(PUCK)
             .shadow(6.dp, CircleShape)
             .clip(CircleShape)
             .background(Color.White)
@@ -596,6 +632,8 @@ private fun WeatherChip(weather: NowWeather, night: Boolean, colors: RideColors,
     val label = when {
         wet && snow -> "下雪中"
         wet -> "下雨中"
+        // 和地圖一致：有上色但還不到「下雨」的門檻
+        !snow && (weather.rainMm ?: 0.0) >= RainNowcast.DRAWN_MM -> "毛毛雨"
         else -> weather.weatherCode?.let(WeatherCodes::description) ?: "目前天氣"
     }
     val temp = weather.temperature?.deg()

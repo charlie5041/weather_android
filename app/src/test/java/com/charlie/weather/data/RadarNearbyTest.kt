@@ -40,7 +40,18 @@ class RadarNearbyTest {
         // 地圖從 0.1 mm 開始上色，所以 0.3 mm 的地方不能說沒有雨
         val north = RadarNearby.of(radar { _, dy -> if (dy >= 4) 0.3f else 2f }, here)!!
         assertTrue(north.title, north.title.startsWith("往北約") && north.title.endsWith("雨變小"))
-        assertEquals("附近 15 公里只有零星小雨", RadarNearby.of(radar { _, _ -> 0.3f }, here)!!.title)
+        assertEquals("這裡可能有毛毛雨", RadarNearby.of(radar { _, _ -> 0.3f }, here)!!.title)
+    }
+
+    @Test
+    fun drizzleHereComesBeforeRainFarAway() {
+        // 2026-12-30 實機：地圖上目前位置是淡藍色、當地下毛毛雨，卡片卻只說 11 公里外有雨
+        val far = RadarNearby.of(radar { dx, _ -> if (dx >= 8) 2f else 0.3f }, here)!!
+        assertEquals("這裡可能有毛毛雨", far.title)
+        assertTrue(far.detail, far.detail.startsWith("東邊約") && far.detail.contains("雨較大"))
+        // 這裡沒有，但近處有毛毛雨、遠處有雨：先說近的
+        val near = RadarNearby.of(radar { dx, _ -> if (dx >= 9) 2f else if (dx >= 4) 0.3f else 0f }, here)!!
+        assertTrue(near.title, near.title.startsWith("東邊約") && near.title.endsWith("毛毛雨"))
     }
 
     @Test
