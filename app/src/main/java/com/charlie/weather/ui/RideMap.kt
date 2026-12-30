@@ -86,6 +86,8 @@ fun RideMap(
     radar: RainNowcast? = null,
     /** 畫面底部的卡片總共多高；地圖標示（MapLibre、資料來源）放在它上面 */
     bottomCardsPx: Int = 0,
+    /** 橫放時左邊卡片欄的寬度；目前位置與路線總覽都放在右邊剩下的地方 */
+    leftInsetPx: Int = 0,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -141,12 +143,12 @@ fun RideMap(
         }
     }
 
-    LaunchedEffect(map, bottomInsetPx, bottomCardsPx) {
+    LaunchedEffect(map, bottomInsetPx, bottomCardsPx, leftInsetPx) {
         val m = map ?: return@LaunchedEffect
         val margin = (12 * density.density).toInt()
         val bottom = if (bottomCardsPx > 0) bottomCardsPx else bottomInsetPx + margin
-        m.uiSettings.setLogoMargins(margin, 0, 0, bottom)
-        m.uiSettings.setAttributionMargins(margin + (92 * density.density).toInt(), 0, 0, bottom)
+        m.uiSettings.setLogoMargins(leftInsetPx + margin, 0, 0, bottom)
+        m.uiSettings.setAttributionMargins(leftInsetPx + margin + (92 * density.density).toInt(), 0, 0, bottom)
     }
 
     // 雷達範圍：有路線時是整條路線，沒有時是附近；位置取到 0.05 度（約 5 公里），不用每次定位都重畫
@@ -238,7 +240,7 @@ fun RideMap(
         (s.getSource(TRAFFIC_SOURCE) as? GeoJsonSource)?.setGeoJson(trafficJson(traffic))
     }
 
-    LaunchedEffect(map, style, position, bearing, overview, route, following) {
+    LaunchedEffect(map, style, position, bearing, overview, route, following, leftInsetPx) {
         val m = map ?: return@LaunchedEffect
         if (style == null) return@LaunchedEffect
         if (!following) return@LaunchedEffect
@@ -246,13 +248,13 @@ fun RideMap(
         if (overview && path.size >= 2) {
             val bounds = LatLngBounds.Builder().includes(path.map { LatLng(it.latitude, it.longitude) }).build()
             val side = (32 * density.density).toInt()
-            m.easeCamera(CameraUpdateFactory.newLatLngBounds(bounds, 0.0, 0.0, side, topInsetPx, side, bottomInsetPx), 800)
+            m.easeCamera(CameraUpdateFactory.newLatLngBounds(bounds, 0.0, 0.0, leftInsetPx + side, topInsetPx, side, bottomInsetPx), 800)
             return@LaunchedEffect
         }
         if (overview && position != null) {
             val bounds = LatLngBounds.Builder().includes(nearbyBox(position, OVERVIEW_KM).map { LatLng(it.latitude, it.longitude) }).build()
             val side = (12 * density.density).toInt()
-            m.easeCamera(CameraUpdateFactory.newLatLngBounds(bounds, 0.0, 0.0, side, topInsetPx, side, bottomInsetPx), 800)
+            m.easeCamera(CameraUpdateFactory.newLatLngBounds(bounds, 0.0, 0.0, leftInsetPx + side, topInsetPx, side, bottomInsetPx), 800)
             return@LaunchedEffect
         }
         val target = position ?: path.firstOrNull() ?: TAIWAN
@@ -263,7 +265,7 @@ fun RideMap(
             .target(LatLng(target.latitude, target.longitude))
             .zoom(if (position == null && path.isEmpty()) 7.0 else FOLLOW_ZOOM)
             .bearing((bearing ?: 0f).toDouble())
-            .padding(0.0, top, 0.0, 0.0)
+            .padding(leftInsetPx.toDouble(), top, 0.0, 0.0)
             .build()
         m.easeCamera(CameraUpdateFactory.newCameraPosition(camera), 900)
     }

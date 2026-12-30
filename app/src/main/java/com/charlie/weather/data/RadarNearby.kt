@@ -18,9 +18,6 @@ object RadarNearby {
     /** 「雨較大」：至少這麼多雨，而且比這裡多一倍以上 */
     private const val HEAVIER_MM = 5.0
 
-    /** 地圖從多少雨量開始上色（見 nowcastArgb） */
-    private const val DRAWN_MM = 0.1
-
     private val DIRECTIONS = listOf("北", "東北", "東", "東南", "南", "西南", "西", "西北")
 
     private data class Spot(val direction: String, val km: Double, val mm: Double)
@@ -43,18 +40,24 @@ object RadarNearby {
         val range = RANGE_KM.roundToInt()
         val note = "雷達預估未來 1 小時"
         if (mmHere < RainNowcast.WET_MM) {
-            val rain = rays.flatten().filter { it.mm >= RainNowcast.WET_MM }.minByOrNull { it.km }
-                ?: return NearbyRain(
-                    if (rays.flatten().any { it.mm >= DRAWN_MM }) "附近 $range 公里只有零星小雨" else "附近 $range 公里沒有雨", note,
-                )
-            return NearbyRain("${rain.direction}邊約 ${km(rain)} 公里有雨", note)
+            fun nearest(mm: Double) = rays.flatten().filter { it.mm >= mm }.minByOrNull { it.km }
+            val rain = nearest(RainNowcast.WET_MM)
+            val drizzle = nearest(RainNowcast.DRAWN_MM)
+            val more = rain?.let { "${it.direction}邊約 ${km(it)} 公里雨較大" }
+            // 地圖上這裡或近處已經是淡藍色，要先說，不能只說遠處有雨
+            return when {
+                mmHere >= RainNowcast.DRAWN_MM -> NearbyRain("這裡可能有毛毛雨", listOfNotNull(more, note).joinToString("\n"))
+                drizzle == null -> NearbyRain("附近 $range 公里沒有雨", note)
+                rain != null && rain.km <= drizzle.km -> NearbyRain("${rain.direction}邊約 ${km(rain)} 公里有雨", note)
+                else -> NearbyRain("${drizzle.direction}邊約 ${km(drizzle)} 公里有毛毛雨", listOfNotNull(more, note).joinToString("\n"))
+            }
         }
         // 連續三點（約 4 公里）都沒雨才算離開雨區；斜向走時同一格空隙會取到兩點
         fun leaving(mm: Double) = rays.mapNotNull { ray ->
             ray.windowed(3).firstOrNull { w -> w.all { it.mm < mm } }?.first()
         }.minByOrNull { it.km }
         // 「沒有雨」要和地圖一致：地圖上還有淡藍色就只能說雨變小
-        val dry = leaving(DRAWN_MM)
+        val dry = leaving(RainNowcast.DRAWN_MM)
         val lighter = if (dry == null) leaving(RainNowcast.WET_MM) else null
         val heavier = rays.flatten().filter { it.mm >= HEAVIER_MM && it.mm >= mmHere * 2 }.minByOrNull { it.km }
         return NearbyRain(
