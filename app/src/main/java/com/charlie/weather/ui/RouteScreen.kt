@@ -286,6 +286,7 @@ fun RouteScreen(
             onRetell = onVoice?.let { { voiceOpen = true } },
             blurred = voiceOpen,
             places = places,
+            favorites = favorites,
             recent = recentPlaces,
             onRemember = onRememberPlace,
             onClearRecent = onClearRecentPlaces,
@@ -1596,6 +1597,7 @@ private fun EndpointSearch(
     /** 上層的語音面板打開中：背景模糊 */
     blurred: Boolean = false,
     places: List<City>,
+    favorites: List<FavoriteRoute> = emptyList(),
     recent: List<City>,
     onRemember: (City) -> Unit,
     onClearRecent: () -> Unit,
@@ -1611,6 +1613,16 @@ private fun EndpointSearch(
     var voiceOpen by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    // 打字當下就從我的地點、常用路線的起終點、最近搜尋裡找（「公司」「家」不用送去地址搜尋）
+    val matches = remember(query, places, favorites, recent) {
+        com.charlie.weather.data.VoiceRoute.matchPlaces(query, places, favorites, recent)
+    }
+    // 沒打字時列出的我的地點：自訂名稱的放前面，加上只存在常用路線裡的（例如從清單刪掉的住家）
+    val myPlaces = remember(places, favorites) {
+        com.charlie.weather.data.MyPlaces.saved(places) +
+            com.charlie.weather.data.MyPlaces.missingFromRoutes(places, favorites) +
+            places.filter { it.label == null && !it.isCurrentLocation }
+    }
 
     fun search() {
         if (query.isBlank()) return
@@ -1620,7 +1632,9 @@ private fun EndpointSearch(
             message = null
             results = onSearch(query)
             busy = false
-            if (results.isEmpty()) message = "找不到這個地點，請輸入更完整的地址或地標名稱。"
+            if (results.isEmpty()) {
+                message = if (matches.isEmpty()) "找不到這個地點，請輸入更完整的地址或地標名稱。" else "地址搜尋沒有結果，可以選上面的常用地點。"
+            }
         }
     }
     LaunchedEffect(Unit) { if (initialQuery != null) search() }
@@ -1676,6 +1690,14 @@ private fun EndpointSearch(
                     Icon(Icons.Filled.LocationOn, contentDescription = null, tint = Accent, modifier = Modifier.size(18.dp))
                     Text(" 使用目前位置", color = Accent, fontSize = 15.sp)
                 }
+                if (matches.isNotEmpty()) {
+                    Text("常用地點", color = Palette.Ink2, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+                    matches.forEachIndexed { i, place ->
+                        if (i > 0) HorizontalDivider(color = Palette.Divider)
+                        PlaceRow(place, starred = true) { onPick(place) }
+                    }
+                    if (results.isNotEmpty()) HorizontalDivider(color = Palette.Divider)
+                }
                 if (busy) {
                     Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = Palette.Ink, modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
@@ -1695,6 +1717,15 @@ private fun EndpointSearch(
                     }
                 }
                 message?.let { Text(it, color = Palette.CameraText, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
+            }
+            if (myPlaces.isNotEmpty() && query.isBlank()) {
+                SectionLabel("我的地點")
+                Panel {
+                    myPlaces.forEachIndexed { i, place ->
+                        if (i > 0) HorizontalDivider(color = Palette.Divider)
+                        PlaceRow(place, starred = place.label != null) { onPick(place) }
+                    }
+                }
             }
             if (recent.isNotEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1724,19 +1755,6 @@ private fun EndpointSearch(
                     }
                 }
             }
-            if (places.isNotEmpty()) {
-                SectionLabel("我的地點")
-                Panel {
-                    places.forEachIndexed { i, place ->
-                        if (i > 0) HorizontalDivider(color = Palette.Divider)
-                        Column(Modifier.fillMaxWidth().clickable { onPick(place) }.padding(vertical = 10.dp)) {
-                            Text(place.displayName, color = Palette.Ink, fontSize = 15.sp)
-                            val sub = place.address ?: place.subtitle
-                            if (sub.isNotBlank()) Text(sub, color = Palette.Ink2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-            }
         }
     }
     if (voiceOpen) {
@@ -1750,6 +1768,28 @@ private fun EndpointSearch(
             },
             onDismiss = { voiceOpen = false },
         )
+    }
+}
+
+@Composable
+private fun PlaceRow(place: City, starred: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            if (starred) Icons.Filled.Star else Icons.Filled.LocationOn,
+            contentDescription = null,
+            tint = if (starred) Accent else Palette.Ink2,
+            modifier = Modifier.size(18.dp),
+        )
+        Column(Modifier.padding(start = 10.dp).weight(1f)) {
+            Text(place.displayName, color = Palette.Ink, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val sub = place.address ?: place.subtitle
+            if (sub.isNotBlank() && sub != place.displayName) {
+                Text(sub, color = Palette.Ink2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
     }
 }
 
