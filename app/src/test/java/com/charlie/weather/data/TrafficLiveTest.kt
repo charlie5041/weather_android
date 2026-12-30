@@ -91,6 +91,21 @@ class TrafficLiveTest {
     }
 
     @Test
+    fun oneLaneWaitingAtALightIsNotAJam() {
+        // 2026-12-30 08:01 的實際資料：發布 14 公里／時，但只有一條車道停著，其他車以 43～55 公里／時通過
+        fun check(vararg lanes: Triple<Int, Int, Int>, expressway: Boolean = false): LiveSection? {
+            val json = lanes.joinToString(",") { (speed, occupancy, volume) -> """{"Speed":$speed,"Occupancy":$occupancy,"Vehicles":[{"VehicleType":"S","Volume":$volume}]}""" }
+            val detectors = TdxTraffic.parseDetectors("""[{"VDID":"V","Status":0,"DataCollectTime":"2026-12-29T23:06:00+08:00","LinkFlows":[{"LinkID":"A","Lanes":[$json]}]}]""", lateNight)
+            return TdxTraffic.verified(LiveSection(TrafficLevel.JAM, 14.0, listOf("A"), expressway), detectors)
+        }
+        assertEquals(TrafficLevel.FREE, check(Triple(11, 77, 2), Triple(43, 1, 6), Triple(55, 1, 7))!!.level)
+        // 每條車道都慢就是真的塞；快速道路 38 公里／時算車多；車太少時照發布的級別
+        assertEquals(TrafficLevel.JAM, check(Triple(15, 80, 8), Triple(17, 60, 9))!!.level)
+        assertEquals(TrafficLevel.SLOW, check(Triple(38, 16, 7), expressway = true)!!.level)
+        assertEquals(TrafficLevel.JAM, check(Triple(50, 90, 2))!!.level)
+    }
+
+    @Test
     fun sourcesIncludeOnlyCitiesWithData() {
         val taipei = TdxTraffic.sourcesFor(25.02, 121.49, 25.05, 121.52)
         assertEquals("City/Taipei", taipei.first())

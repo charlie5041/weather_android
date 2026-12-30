@@ -27,10 +27,10 @@ data class TrafficSegment(
 )
 
 /** 一個路段的即時狀況 */
-data class LiveSection(val level: TrafficLevel, val speedKmh: Double? = null, val linkIds: List<String> = emptyList())
+data class LiveSection(val level: TrafficLevel, val speedKmh: Double? = null, val linkIds: List<String> = emptyList(), val expressway: Boolean = false)
 
-/** 一個道路連結上的偵測器：最滿車道的佔用率（%）與這一分鐘通過的車數 */
-data class Detector(val occupancy: Double, val vehicles: Int)
+/** 一個道路連結上的偵測器：最滿車道的佔用率（%）、這一分鐘通過的車數，以及有量到車速的車數與它們的「車數 ÷ 車速」總和 */
+data class Detector(val occupancy: Double, val vehicles: Int, val timed: Int = 0, val hoursPerKm: Double = 0.0)
 
 /** 路線上車多或壅塞的一段：[fromM]～[toM] 是離起點幾公尺，[delayMinutes] 是比原本預估多花的時間 */
 data class RouteTraffic(
@@ -329,6 +329,16 @@ class TdxTraffic(
         /** 一輛車通過偵測器約佔 6 公尺：每分鐘輛數 × 36 ÷ 時速 ＝ 佔用率（%） */
         private const val OCCUPANCY_FACTOR = 36.0
 
+        /** 至少量到幾輛車才用實測車速 */
+        private const val MIN_VEHICLES = 5
+
+        /** 臺北一般道路，和 [level] 的 A～C、D～E、F 同一組界線 */
+        private fun street(speedKmh: Double): TrafficLevel = when {
+            speedKmh >= 30 -> TrafficLevel.FREE
+            speedKmh >= 20 -> TrafficLevel.SLOW
+            else -> TrafficLevel.JAM
+        }
+
         private fun expressway(speedKmh: Double): TrafficLevel = when {
             speedKmh >= EXPRESSWAY_FREE_KMH -> TrafficLevel.FREE
             speedKmh >= EXPRESSWAY_JAM_KMH -> TrafficLevel.SLOW
@@ -345,8 +355,16 @@ class TdxTraffic(
         fun verified(section: LiveSection, detectors: Map<String, Detector>): LiveSection? {
             if (section.level == TrafficLevel.FREE) return section
             val measured = section.linkIds.mapNotNull { detectors[it] }
-            if (measured.isEmpty() || measured.any { it.occupancy > EMPTY_OCCUPANCY }) return section
-            return if (measured.any { it.vehicles > 0 }) section.copy(level = TrafficLevel.FREE, speedKmh = null) else null
+            if (measured.isEmpty()) return section
+            if (measured.all { it.occupancy <= EMPTY_OCCUPANCY }) {
+                return if (measured.any { it.vehicles > 0 }) section.copy(level = TrafficLevel.FREE, speedKmh = null) else null
+            }
+            // 有車道被佔住：可能只是一條車道在等紅燈，照所有通過的車平均多快重新分級
+            val timed = measured.sumOf { it.timed }
+            if (timed < MIN_VEHICLES) return section
+            val speed = timed / measured.sumOf { it.hoursPerKm }
+            if (speed <= (section.speedKmh ?: 0.0)) return section
+            return section.copy(level = if (section.expressway) expressway(speed) else street(speed), speedKmh = speed)
         }
 
         /** 每個道路連結最滿的車道佔用率；故障（-99）的車道不算，佔用率欄位偏低時用車數與車速推算的補上 */
@@ -374,7 +392,12 @@ class TdxTraffic(
                         if (volume > 0 && speed == 0.0 && occupied == 0.0) continue
                         val implied = if (speed > 0) volume * OCCUPANCY_FACTOR / speed else 0.0
                         val old = result[id]
-                        result[id] = Detector(maxOf(old?.occupancy ?: 0.0, occupied, implied), (old?.vehicles ?: 0) + volume)
+                        result[id] = Detector(
+                            occupancy = maxOf(old?.occupancy ?: 0.0, occupied, implied),
+                            vehicles = (old?.vehicles ?: 0) + volume,
+                            timed = (old?.timed ?: 0) + if (speed > 0) volume else 0,
+                            hoursPerKm = (old?.hoursPerKm ?: 0.0) + if (speed > 0) volume / speed else 0.0,
+                        )
                     }
                 }
             }
@@ -409,7 +432,7 @@ class TdxTraffic(
                 val links = item.optJSONArray("LinkIDs")
                 // 封閉的路不拿偵測器複查：沒有車正是因為封閉
                 val linkIds = if (closed) emptyList() else (0 until (links?.length() ?: 0)).mapNotNull { links!!.optJSONObject(it)?.optString("LinkID") }
-                result[id] = LiveSection(if (fast && !closed && speed != null) expressway(speed) else graded, speed, linkIds)
+                result[id] = LiveSection(if (fast && !closed && speed != null) expressway(speed) else graded, speed, linkIds, fast)
             }
             return result
         }
