@@ -148,4 +148,24 @@ object VoiceRoute {
         }
         return Plan(from, to, spoken.mode)
     }
+
+    /**
+     * 搜尋框打字時先從常用的地點找：我的地點（含住家／公司同義字）→ 常用路線的起終點與途經點 →
+     * 地點清單其他城市 → 最近搜尋。先放名稱完全對上的，再放名稱或地址含這幾個字的；同一個位置只列一次。
+     */
+    fun matchPlaces(query: String, places: List<City>, favorites: List<FavoriteRoute>, recent: List<City> = emptyList()): List<City> {
+        val q = normalize(query)
+        if (q.isEmpty()) return emptyList()
+        val key = canonical(query)
+        val candidates = (MyPlaces.saved(places) +
+            favorites.flatMap { listOf(it.from) + it.via + listOf(it.to) }.filter { it.label != null } +
+            places.filter { it.label == null } +
+            recent).filter { !it.isCurrentLocation }
+        fun texts(c: City) = listOfNotNull(c.label, c.displayName, c.name, c.address, c.subtitle).map(::normalize)
+        val exact = candidates.filter { c -> c.label?.let(::canonical) == key || canonical(c.displayName) == key }
+        val partial = candidates.filter { c -> texts(c).any { it.contains(q) } }
+        return (exact + partial)
+            .distinctBy { "%.4f,%.4f".format(java.util.Locale.US, it.latitude, it.longitude) }
+            .take(8)
+    }
 }
