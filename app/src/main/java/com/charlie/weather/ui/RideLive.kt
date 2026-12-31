@@ -1,5 +1,6 @@
 package com.charlie.weather.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -71,6 +72,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.charlie.weather.data.AheadItem
 import com.charlie.weather.data.AheadKind
+import com.charlie.weather.data.City
+import com.charlie.weather.data.NavStops
+import com.charlie.weather.data.NextStop
+import com.charlie.weather.data.RideMarker
+import com.charlie.weather.data.StopPreview
 import com.charlie.weather.data.Geo
 import com.charlie.weather.data.GpsSignal
 import com.charlie.weather.data.LatLon
@@ -217,6 +223,13 @@ fun RideScreen(
     clock: () -> Long = System::currentTimeMillis,
     /** 截圖測試裡沒有地圖引擎，只畫底色 */
     showMap: Boolean = true,
+    /** 導航中加停靠點／換目的地的搜尋畫面（選到地點呼叫 onPick）；null 時不顯示「停靠」按鈕 */
+    stopSearch: (@Composable (onPick: (City) -> Unit, onClose: () -> Unit) -> Unit)? = null,
+    /** 預覽加上停靠點（false）或改成新的終點（true）後的路線 */
+    onPreviewStop: suspend (City, Boolean) -> Result<StopPreview> = { _, _ -> Result.failure(IllegalStateException()) },
+    onApplyStop: (StopPreview) -> Unit = {},
+    /** 停靠點提示的「現在繼續」 */
+    onContinueStop: () -> Unit = {},
 ) {
     // 時速與 GPS 訊號要隨時判斷是否過時，所以沒在記錄足跡時也每秒更新
     val now = rememberNow(!live.paused, clock)
@@ -239,6 +252,24 @@ fun RideScreen(
     val passedM = live.nav?.takeIf { it.offRouteM <= NavGuide.OFF_ROUTE_M }?.let { pathLength - it.remainingM } ?: 0.0
     // 底部卡片的實際高度（字體大小、說明有幾行都會變），地圖標示放在它上面
     var bottomCards by remember { mutableStateOf(0) }
+    // 加停靠點：搜尋中 → 預覽新路線 → 加入
+    var picking by remember { mutableStateOf(false) }
+    var pendingPlace by remember { mutableStateOf<City?>(null) }
+    var asDestination by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<StopPreview?>(null) }
+    var previewError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(pendingPlace, asDestination) {
+        val place = pendingPlace ?: return@LaunchedEffect
+        preview = null
+        previewError = null
+        onPreviewStop(place, asDestination)
+            .onSuccess { preview = it }
+            .onFailure { previewError = it.message ?: "查不到路線，請稍後再試" }
+    }
+    val previewing = pendingPlace != null
+    // 返回鍵先關掉搜尋或預覽，不要直接離開導航畫面
+    BackHandler(enabled = picking) { picking = false }
+    BackHandler(enabled = previewing && !picking) { pendingPlace = null }
     LaunchedEffect(live.rainSpots.isEmpty()) { if (live.rainSpots.isEmpty()) rainScreen = emptyList() }
     // 看雨區：拉遠到附近（有路線時是整條路線），再按一次回來；有雷達資料才有
     val onRainView: (() -> Unit)? = if (live.radar == null || live.position == null) null else ({
@@ -254,9 +285,9 @@ fun RideScreen(
             RideMap(
                 position = live.position,
                 bearing = live.bearing,
-                route = live.navPath,
+                route = preview?.path ?: live.navPath,
                 dark = night,
-                overview = overview,
+                overview = overview || previewing,
                 following = !free,
                 onUserMove = { free = true },
                 puckFraction = puckFraction,
@@ -267,14 +298,18 @@ fun RideScreen(
                 rainLines = live.rainLines,
                 onRainScreen = { rainScreen = it },
                 traffic = live.traffic,
-                passedM = passedM,
-                markers = live.markers,
+                passedM = if (previewing) 0.0 else passedM,
+                markers = preview?.let { p ->
+                    live.markers.filter { it.kind != AheadKind.STOP } +
+                        p.via.mapIndexed { i, c -> RideMarker(AheadKind.STOP, LatLon(c.latitude, c.longitude), "${i + 1} ${c.displayName}") } +
+                        listOfNotNull(p.to.takeIf { p.asDestination }?.let { RideMarker(AheadKind.ARRIVE, LatLon(it.latitude, it.longitude), "終點 ${it.displayName}") })
+                } ?: live.markers,
                 radar = live.radar,
                 bottomCardsPx = bottomCards,
                 leftInsetPx = with(density) { panel.roundToPx() },
             )
         }
-        if (live.position != null && !overview && !free) {
+        if (live.position != null && !overview && !free && !previewing) {
             Puck(colors, Modifier.align(BiasAlignment(panel / (screenWidth - PUCK), puckFraction * 2 - 1)))
         }
         // 雨絲：前方預報會下雨的地方（跟著地圖），加上目前位置正在下雨時的位置附近
@@ -295,7 +330,7 @@ fun RideScreen(
         val ahead: @Composable (Modifier) -> Unit = { modifier ->
             val rain = live.nearbyRain.takeIf { nav == null }
             when {
-                live.ahead.isNotEmpty() -> AheadList(RideAhead.withNavArrival(live.ahead, nav, java.time.LocalDateTime.now()), colors, modifier)
+                live.ahead.isNotEmpty() -> AheadList(withStop(RideAhead.withNavArrival(live.ahead, nav, java.time.LocalDateTime.now()), live), colors, modifier)
                 nav != null -> AheadCard("沿路前方", live.title, live.detail, colors, modifier)
                 else -> AheadCard(
                     label = if (live.routeName != null) "沿路前方" else if (rain != null) "${liveLabel(live)}中 · 附近的雨" else liveLabel(live),
@@ -311,9 +346,16 @@ fun RideScreen(
             if (nav == null) SpeedChip(live.speedKmh(now), live.cameraLimit.takeIf { live.camera != null }, colors)
             live.weather?.let { WeatherChip(it, night, colors, onRainView) }
             live.voice?.let { VoiceButton(it, colors) { onVoice(!it) } }
+            if (stopSearch != null && live.navPath != null && live.routeName != null) StopButton(colors) { picking = true }
         }
         val turn: @Composable () -> Unit = {
-            nav?.let { TurnCard(it, live.speedKmh(now), live.camera, live.cameraLimit, live.navNote, colors) }
+            val stop = live.nextStop
+            if (stop?.arrived == true) {
+                ArrivedStopCard(stop, live.stopsLeft, live.destination, onContinueStop)
+            } else {
+                nav?.let { TurnCard(it, live.speedKmh(now), live.camera, live.cameraLimit, live.navNote, colors) }
+                stop?.let { NextStopStrip(it, colors) }
+            }
         }
         val cameraStrip: @Composable () -> Unit = {
             if (nav == null) live.camera?.let { CameraStrip(it, Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))) }
@@ -390,11 +432,50 @@ fun RideScreen(
                     .navigationBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                controls()
-                bar()
+                if (!previewing) {
+                    controls()
+                    bar()
+                }
+            }
+        }
+        pendingPlace?.let { place ->
+            StopPreviewSheet(
+                place = place,
+                preview = preview,
+                error = previewError,
+                asDestination = asDestination,
+                colors = colors,
+                onDestination = { asDestination = it },
+                onCancel = { pendingPlace = null },
+                onConfirm = { p ->
+                    onApplyStop(p)
+                    pendingPlace = null
+                },
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                    .then(if (wide) Modifier.padding(start = panel) else Modifier),
+            )
+        }
+        if (picking && stopSearch != null) {
+            Box(Modifier.fillMaxSize()) {
+                stopSearch(
+                    { city ->
+                        picking = false
+                        asDestination = false
+                        pendingPlace = city
+                    },
+                    { picking = false },
+                )
             }
         }
     }
+}
+
+/** 下一個停靠點放進「沿路前方」清單（照距離排，抵達在最後） */
+private fun withStop(items: List<AheadItem>, live: LiveRide): List<AheadItem> {
+    val stop = live.nextStop ?: return items
+    val km = (stop.distanceM ?: return items) / 1000
+    val item = AheadItem(AheadKind.STOP, km, "停靠 ${stop.name}", position = stop.position)
+    return (items + item).sortedBy { if (it.kind == AheadKind.ARRIVE) Double.MAX_VALUE else it.km }
 }
 
 /** 目前位置標記的大小 */
@@ -738,6 +819,7 @@ private fun aheadColor(kind: AheadKind) = when (kind) {
     AheadKind.JAM -> Color(0xFFDC2626)
     AheadKind.RAIN -> Color(0xFF1E6FB8)
     AheadKind.WET_ROAD -> Color(0xFF64748B)
+    AheadKind.STOP -> Color(0xFF0369A1)
     AheadKind.ARRIVE -> Color(0xFF16A34A)
 }
 
@@ -993,3 +1075,161 @@ private fun CameraGlow(modifier: Modifier = Modifier) {
     }
 }
 
+
+/** 「停靠」：導航中加停靠點或換目的地 */
+@Composable
+private fun StopButton(colors: RideColors, onClick: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.size(52.dp).shadow(4.dp, CircleShape).clip(CircleShape).background(colors.glass)
+                .clickable(role = Role.Button, onClickLabel = "加停靠點或換目的地", onClick = onClick)
+                .semantics { contentDescription = "加停靠點或換目的地" },
+            contentAlignment = Alignment.Center,
+        ) {
+            val ink = if (colors.dark) Color(0xFF7DD3FC) else Palette.Primary
+            Canvas(Modifier.size(26.dp)) {
+                val w = size.width
+                val h = size.height
+                val stroke = Stroke(width = w * 0.09f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                // 地標針加一個＋
+                val pin = Path().apply {
+                    moveTo(w * 0.42f, h * 0.92f)
+                    cubicTo(w * 0.1f, h * 0.6f, w * 0.08f, h * 0.48f, w * 0.08f, h * 0.38f)
+                    cubicTo(w * 0.08f, h * 0.18f, w * 0.24f, h * 0.04f, w * 0.42f, h * 0.04f)
+                    cubicTo(w * 0.6f, h * 0.04f, w * 0.76f, h * 0.18f, w * 0.76f, h * 0.38f)
+                }
+                drawPath(pin, ink, style = stroke)
+                drawLine(ink, Offset(w * 0.78f, h * 0.6f), Offset(w * 0.78f, h * 0.96f), strokeWidth = w * 0.09f, cap = StrokeCap.Round)
+                drawLine(ink, Offset(w * 0.6f, h * 0.78f), Offset(w * 0.96f, h * 0.78f), strokeWidth = w * 0.09f, cap = StrokeCap.Round)
+            }
+        }
+        Text("停靠", color = colors.ink, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
+    }
+}
+
+/** 轉彎卡下面一行：下一個停靠點和還有多遠 */
+@Composable
+private fun NextStopStrip(stop: NextStop, colors: RideColors) {
+    Row(
+        Modifier.fillMaxWidth().shadow(2.dp, RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp)).background(colors.glass)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        StopNumber(stop.index + 1, Palette.Primary, Color.White)
+        Spacer(Modifier.width(8.dp))
+        Text("下一站 ${stop.name}", color = colors.ink, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        stop.distanceM?.let { Text(NavStops.distanceText(it), color = colors.ink2, fontSize = 14.sp) }
+    }
+}
+
+@Composable
+private fun StopNumber(n: Int, background: Color, ink: Color) {
+    Box(Modifier.size(24.dp).clip(CircleShape).background(background), contentAlignment = Alignment.Center) {
+        Text("$n", color = ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/** 到了停靠點：騎離後自動導航下一站，也可以按「現在繼續」 */
+@Composable
+private fun ArrivedStopCard(stop: NextStop, stopsLeft: Int, destination: String?, onContinue: () -> Unit) {
+    val green = Color(0xFF15803D)
+    Column(
+        Modifier.fillMaxWidth().shadow(4.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(green)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            StopNumber(stop.index + 1, Color.White, green)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text("已到 ${stop.name}", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val next = if (stopsLeft > 1) "下一站" else destination ?: "終點"
+                Text("騎離後自動導航到$next", color = Color.White, fontSize = 14.sp)
+            }
+        }
+        PanelButton("現在繼續", Color.White, green, onContinue, Modifier.fillMaxWidth())
+    }
+}
+
+/** 加停靠點或換目的地前的預覽：多花幾分鐘、多騎幾公里、幾點到 */
+@Composable
+private fun StopPreviewSheet(
+    place: City,
+    preview: StopPreview?,
+    error: String?,
+    asDestination: Boolean,
+    colors: RideColors,
+    onDestination: (Boolean) -> Unit,
+    onCancel: () -> Unit,
+    onConfirm: (StopPreview) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
+            .shadow(6.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp)).background(colors.glass)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(place.displayName, color = colors.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(false to "先去這裡（下一站）", true to "改成新的目的地").forEach { (dest, label) ->
+                val on = dest == asDestination
+                Text(
+                    label,
+                    color = if (on) Palette.Primary else colors.ink,
+                    fontSize = 14.sp,
+                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp))
+                        .background(if (on) Color(0xFFE0F2FE) else colors.softButton)
+                        .clickable(role = Role.RadioButton) { onDestination(dest) }
+                        .padding(vertical = 12.dp),
+                )
+            }
+        }
+        when {
+            error != null -> Text(error, color = colors.dangerInk, fontSize = 14.sp)
+            preview == null -> Text("規劃路線中…", color = colors.ink2, fontSize = 14.sp)
+            else -> {
+                val arrival = java.time.LocalTime.now().plusSeconds((preview.totalMinutes * 60).toLong())
+                val cells = if (preview.asDestination || preview.extraMinutes == null) {
+                    listOf(
+                        "全程" to "%.0f 分".format(java.util.Locale.US, kotlin.math.ceil(preview.totalMinutes)),
+                        "距離" to "%.1f 公里".format(java.util.Locale.US, preview.totalKm),
+                    )
+                } else {
+                    listOf(
+                        "多花" to "%+.0f 分".format(java.util.Locale.US, kotlin.math.ceil(preview.extraMinutes)),
+                        "多騎" to "%+.1f 公里".format(java.util.Locale.US, preview.extraKm ?: 0.0),
+                    )
+                } + ("抵達${preview.to.displayName}" to "%02d:%02d".format(java.util.Locale.US, arrival.hour, arrival.minute))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    cells.forEach { (label, value) ->
+                        Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(colors.softButton).padding(10.dp)) {
+                            Text(label, color = colors.ink2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(value, color = colors.ink, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+                }
+                if (preview.via.isNotEmpty()) {
+                    Text(
+                        "抵達時間含每個停靠點停留 ${NavStops.DWELL_MINUTES.toInt()} 分鐘",
+                        color = colors.ink2,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PanelButton("取消", colors.softButton, colors.ink, onCancel, Modifier.width(96.dp))
+            val ready = preview
+            PanelButton(
+                if (asDestination) "改去這裡" else "加入並繼續導航",
+                if (ready != null) Palette.Primary else colors.softButton,
+                if (ready != null) Color.White else colors.ink2,
+                { ready?.let(onConfirm) },
+                Modifier.weight(1f),
+            )
+        }
+    }
+}

@@ -421,6 +421,15 @@ private fun addRouteLayers(style: Style, dark: Boolean) {
             PropertyFactory.circleStrokeWidth(2.5f),
         ).withFilter(Expression.eq(Expression.get("kind"), Expression.literal("CAMERA"))),
     )
+    // 停靠點：深藍圓點，字是「1 全家」
+    style.addLayer(
+        CircleLayer("ride-stop", MARKER_SOURCE).withProperties(
+            PropertyFactory.circleColor("#0369A1"),
+            PropertyFactory.circleRadius(10f),
+            PropertyFactory.circleStrokeColor("#FFFFFF"),
+            PropertyFactory.circleStrokeWidth(3f),
+        ).withFilter(Expression.eq(Expression.get("kind"), Expression.literal("STOP"))),
+    )
     style.addLayer(
         SymbolLayer("ride-marker-text", MARKER_SOURCE).withProperties(
             PropertyFactory.textField(Expression.get("text")),
@@ -446,7 +455,7 @@ private fun pointsJson(points: List<LatLon>): String {
 private fun markersJson(markers: List<RideMarker>): String {
     val features = markers.joinToString(",") { m ->
         val at = String.format(Locale.US, "[%.6f,%.6f]", m.position.longitude, m.position.latitude)
-        """{"type":"Feature","properties":{"kind":"${m.kind.name}","text":"${m.text}"},"geometry":{"type":"Point","coordinates":$at}}"""
+        """{"type":"Feature","properties":{"kind":"${m.kind.name}","text":${org.json.JSONObject.quote(m.text)}},"geometry":{"type":"Point","coordinates":$at}}"""
     }
     return """{"type":"FeatureCollection","features":[$features]}"""
 }

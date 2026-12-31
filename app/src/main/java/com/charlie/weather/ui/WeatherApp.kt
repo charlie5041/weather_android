@@ -708,6 +708,33 @@ fun WeatherApp(
                         onPause = { RideService.pause(context) },
                         onResume = { RideService.resume(context) },
                         onVoice = { on -> RideService.setVoice(context, on) },
+                        stopSearch = { onPick, onClose ->
+                            EndpointSearch(
+                                title = "加停靠點或換目的地",
+                                places = cities,
+                                favorites = favorites,
+                                recent = recentPlaces,
+                                onRemember = vm::rememberPlace,
+                                onClearRecent = vm::clearRecentPlaces,
+                                onSearch = vm::searchAddress,
+                                onUseCurrentLocation = vm::currentAddress,
+                                onPick = onPick,
+                                onClose = onClose,
+                                header = { AlongRouteSection(l, onPick) },
+                            )
+                        },
+                        onPreviewStop = { place, asDestination ->
+                            val here = l.position
+                            val to = RideService.destination()
+                            val mode = RideService.currentRoute()?.mode
+                            if (here == null || to == null || mode == null) {
+                                Result.failure(IllegalStateException("還沒取得目前位置，請稍後再試"))
+                            } else {
+                                com.charlie.weather.data.StopPlanner.preview(here, l.bearing, mode, RideService.remainingStops(), to, place, asDestination)
+                            }
+                        },
+                        onApplyStop = { p -> RideService.changePlan(context, p.via, p.to) },
+                        onContinueStop = { RideService.continueFromStop(context) },
                     )
                 }
             }

@@ -87,6 +87,12 @@ data class LiveRide(
     val radar: RainNowcast? = null,
     /** 沒有路線時，附近哪裡有雨 */
     val nearbyRain: NearbyRain? = null,
+    /** 下一個停靠點；沒有停靠點或都到過了為 null */
+    val nextStop: NextStop? = null,
+    /** 終點名稱（停靠點的提示說「騎離後導航到○○」用） */
+    val destination: String? = null,
+    /** 還沒到的停靠點數（含正停著的那個） */
+    val stopsLeft: Int = 0,
 ) {
     /** 現在的 GPS 訊號：畫面每秒重算，斷訊時不用等服務下次更新 */
     fun gps(now: Long): GpsSignal? =
