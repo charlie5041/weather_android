@@ -26,6 +26,7 @@ import com.charlie.weather.data.Commute
 import com.charlie.weather.data.FavoriteRoute
 import com.charlie.weather.data.FavoriteRoutes
 import com.charlie.weather.data.Journey
+import com.charlie.weather.data.JourneyDay
 import com.charlie.weather.data.JourneyStore
 import com.charlie.weather.data.Gpx
 import com.charlie.weather.data.RouteData
@@ -148,6 +149,9 @@ fun WeatherApp(
     val savedJourney by JourneyStore.saved.collectAsStateWithLifecycle()
     var journeys by remember { mutableStateOf<List<Journey>>(emptyList()) }
     var openJourneyId by rememberSaveable { mutableStateOf<String?>(null) }
+    // 同一天好幾趟的整天頁（存日期字串，轉向後還在）
+    var openDayDate by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastDay by remember { mutableStateOf<JourneyDay?>(null) }
     var lastJourney by remember { mutableStateOf<Journey?>(null) }
     var pickPhotosFor by remember { mutableStateOf<String?>(null) }
     var addingPhotos by remember { mutableStateOf(false) }
@@ -439,6 +443,7 @@ fun WeatherApp(
                     Tab.FOOTPRINTS -> FootprintsScreen(
                         journeys = journeys,
                         onOpen = { openJourneyId = it.id },
+                        onOpenDay = { openDayDate = it.date.toString() },
                         onDelete = ::deleteJourney,
                         deletedCount = deletedJourneys.size,
                         onOpenDeleted = { showDeletedJourneys = true },
@@ -613,6 +618,50 @@ fun WeatherApp(
                             onClose = { routeRequest = null },
                         )
                     }
+                }
+            }
+            // 整天頁放在足跡頁之前：從整天頁點某一趟時，那趟蓋在上面，關掉回到整天頁
+            val openDay = openDayDate?.let { date ->
+                JourneyDay.group(journeys).firstOrNull { it.date.toString() == date }?.takeIf { it.count > 1 }
+            }
+            LaunchedEffect(openDay) { openDay?.let { lastDay = it } }
+            // 刪到剩一趟或合併後，整天頁就沒有了
+            LaunchedEffect(openDayDate, openDay, journeys) { if (openDayDate != null && openDay == null && journeys.isNotEmpty()) openDayDate = null }
+            AnimatedVisibility(
+                visible = openDay != null,
+                enter = slideInVertically { it },
+                exit = slideOutVertically { it },
+            ) {
+                (openDay ?: lastDay)?.let { d ->
+                    FootprintDayScreen(
+                        day = d,
+                        onOpenJourney = { openJourneyId = it.id },
+                        onClose = { openDayDate = null },
+                        onMerge = { parts ->
+                            scope.launch {
+                                val merged = journeyStore.merge(parts.map { it.id })
+                                if (merged == null) {
+                                    Toast.makeText(context, "合併失敗：有兩趟時間重疊或找不到原本的足跡", Toast.LENGTH_LONG).show()
+                                } else {
+                                    Toast.makeText(context, "已合併成一趟，原本的 ${parts.size} 趟在「最近刪除」", Toast.LENGTH_LONG).show()
+                                    openJourneyId = merged.id
+                                }
+                            }
+                        },
+                        onExportGpx = { hide ->
+                            scope.launch {
+                                val file = journeyStore.exportDayGpx(d, if (hide) privacyZones else null, gpxFileName(d.first.copy(name = d.title)))
+                                if (file == null) {
+                                    Toast.makeText(context, "藏起隱私區與起訖點後沒有剩下路線，可以改匯出完整軌跡", Toast.LENGTH_LONG).show()
+                                } else {
+                                    ShareCard.shareFile(context, file, Gpx.MIME, "匯出 GPX")
+                                }
+                            }
+                        },
+                        privacyZones = privacyZones,
+                        privacyRadiusM = privacyRadiusM,
+                        photoFiles = photoFiles,
+                    )
                 }
             }
             val openJourney = openJourneyId?.let { id -> journeys.firstOrNull { it.id == id } }
@@ -896,6 +945,7 @@ fun WeatherApp(
         BackHandler(enabled = showSettings) { showSettings = false }
         BackHandler(enabled = showPlaceEditor) { showPlaceEditor = false }
         BackHandler(enabled = routeRequest != null) { routeRequest = null }
+        BackHandler(enabled = openDayDate != null) { openDayDate = null }
         BackHandler(enabled = openJourneyId != null) { openJourneyId = null }
         BackHandler(enabled = showGarage) { showGarage = false }
         BackHandler(enabled = showDeletedJourneys) { showDeletedJourneys = false }

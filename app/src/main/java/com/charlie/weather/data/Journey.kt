@@ -609,6 +609,43 @@ class JourneyStore(context: Context) {
         File(out, "$fileName.gpx").apply { writeText(Gpx.write(journey.title, segments)) }
     }
 
+    /** 整天的幾趟寫成一個 GPX 檔，每一趟（和趟內的暫停）各是一段 */
+    suspend fun exportDayGpx(day: JourneyDay, zones: List<PrivacyZone>?, fileName: String): File? = withContext(Dispatchers.IO) {
+        val segments = day.journeys.flatMap { j ->
+            segmentsOf(j).let { segs -> zones?.let { SharePrivacy.applyToTrack(j.id, segs, it) } ?: segs }
+        }
+        if (segments.none { it.size >= 2 }) return@withContext null
+        val out = File(app.cacheDir, "share/gpx").apply { deleteRecursively(); mkdirs() }
+        File(out, "$fileName.gpx").apply { writeText(Gpx.write(day.title, segments)) }
+    }
+
+    /**
+     * 把幾趟接成一趟（[JourneyMerge.merge]）：原始點依序接起來、趟與趟之間記成暫停，照片複製過去，
+     * 存好後原本的幾趟移到「最近刪除」（30 天內可還原）。時間重疊或不到兩趟時不做，回傳 null。
+     */
+    suspend fun merge(ids: List<String>, now: Long = System.currentTimeMillis()): Journey? = withContext(Dispatchers.IO) {
+        val parts = ids.mapNotNull(::load).sortedBy { it.startTime }
+        if (parts.size < 2) return@withContext null
+        val id = JourneyMerge.newId(parts.first(), now)
+        val merged = JourneyMerge.merge(id, parts) ?: return@withContext null
+        // 原始點：各趟（含趟內暫停）依序接起來，趟與趟之間加暫停標記；沒有原始點的用精簡軌跡
+        File(dir, "$id.csv").writeText(
+            parts.flatMap(::segmentsOf).joinToString(Track.PAUSE_LINE + "\n") { seg -> seg.joinToString("") { Track.encodePoint(it) + "\n" } },
+        )
+        parts.forEach { j ->
+            j.photos.forEach { ph ->
+                listOf(false, true).forEach { thumb ->
+                    val src = photoFile(j.id, ph.id, thumb)
+                    if (src.exists()) src.copyTo(photoFile(id, ph.id, thumb).apply { parentFile?.mkdirs() }, overwrite = true)
+                }
+            }
+        }
+        File(dir, "$id.json").writeText(Track.toJson(merged).toString())
+        parts.forEach { delete(it.id, now) }
+        _changed.value++
+        merged
+    }
+
     /** 匯入 GPX 的結果 */
     sealed interface GpxImport {
         data class Imported(val journey: Journey) : GpxImport
