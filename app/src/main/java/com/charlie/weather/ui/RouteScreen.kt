@@ -2,6 +2,10 @@ package com.charlie.weather.ui
 
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.foundation.layout.offset
+import com.charlie.weather.data.NavStops
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.selection.toggleable
@@ -142,7 +146,7 @@ private val MapPlaceholder = Palette.MapPlaceholder
 private val CameraMarker = PanelColor
 private val MobileCameraMarker = Palette.Camera
 
-private enum class Endpoint { FROM, TO }
+private enum class Endpoint { FROM, TO, VIA }
 
 /**
  * 起點、終點與出發時間；從通勤卡片開啟時會帶入住家、公司與通勤時間，
@@ -273,12 +277,17 @@ fun RouteScreen(
 
     val endpoint = editing
     if (endpoint != null) {
-        val spokenQuery = if (endpoint == Endpoint.FROM) fromQuery else toQuery
+        val spokenQuery = when (endpoint) {
+            Endpoint.FROM -> fromQuery
+            Endpoint.TO -> toQuery
+            Endpoint.VIA -> null
+        }
         EndpointSearch(
             title = when {
                 spokenQuery != null && endpoint == Endpoint.FROM -> "從哪裡出發？"
                 spokenQuery != null -> "要去哪一個？"
                 endpoint == Endpoint.FROM -> "選擇起點"
+                endpoint == Endpoint.VIA -> "加停靠點"
                 else -> "選擇終點"
             },
             initialQuery = spokenQuery,
@@ -293,12 +302,16 @@ fun RouteScreen(
             onSearch = onSearch,
             onUseCurrentLocation = onUseCurrentLocation,
             onPick = { city ->
-                if (endpoint == Endpoint.FROM) {
-                    from = city
-                    fromQuery = null
-                } else {
-                    to = city
-                    toQuery = null
+                when (endpoint) {
+                    Endpoint.FROM -> {
+                        from = city
+                        fromQuery = null
+                    }
+                    Endpoint.TO -> {
+                        to = city
+                        toQuery = null
+                    }
+                    Endpoint.VIA -> via = NavStops.limit(via + city)
                 }
                 editing = if (endpoint == Endpoint.FROM && to == null) Endpoint.TO else null
             },
@@ -352,8 +365,13 @@ fun RouteScreen(
                             Column(Modifier.weight(1f)) {
                                 EndpointRow(RouteDry, "起點", from) { editing = Endpoint.FROM }
                                 HorizontalDivider(Modifier.padding(start = 26.dp), color = Palette.Divider)
-                                if (via.isNotEmpty()) {
-                                    ViaRow(via, onClear = { via = emptyList() })
+                                via.forEachIndexed { i, stop ->
+                                    StopRow(
+                                        number = i + 1,
+                                        city = stop,
+                                        onMoveUp = if (i > 0) ({ via = via.toMutableList().apply { add(i - 1, removeAt(i)) } }) else null,
+                                        onRemove = { via = via.filterIndexed { j, _ -> j != i } },
+                                    )
                                     HorizontalDivider(Modifier.padding(start = 26.dp), color = Palette.Divider)
                                 }
                                 EndpointRow(Palette.Danger, "終點", to) { editing = Endpoint.TO }
@@ -373,6 +391,20 @@ fun RouteScreen(
                                     .padding(10.dp),
                             )
                         }
+                    }
+
+                    if (via.size < NavStops.MAX) {
+                        Text(
+                            "＋ 加停靠點",
+                            color = Accent,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp))
+                                .border(1.dp, Accent.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                                .clickable(role = Role.Button) { editing = Endpoint.VIA }
+                                .padding(vertical = 12.dp),
+                        )
                     }
 
                     ChipRow(TravelMode.entries.map { it.label }, TravelMode.entries.indexOf(mode)) {
@@ -618,21 +650,22 @@ private fun EndpointRow(dot: Color, caption: String, city: City?, onClick: () ->
     }
 }
 
-/** 途經點（從 Google 地圖分享的路線）；可以移除，改走起點到終點的建議路線。 */
+/** 一個停靠點（自己加的或 Google 地圖分享路線的途經點）：可以上移調順序、移除 */
 @Composable
-private fun ViaRow(via: List<City>, onClear: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(12.dp).clip(CircleShape).background(Palette.Ink2))
-        Spacer(Modifier.width(14.dp))
-        Text(
-            "途經 " + via.joinToString("、") { it.displayName },
-            color = Palette.Ink2,
-            fontSize = 14.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Text("移除", color = Accent, fontSize = 14.sp, modifier = Modifier.clickable(onClick = onClear).padding(horizontal = 8.dp))
+private fun StopRow(number: Int, city: City, onMoveUp: (() -> Unit)?, onRemove: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(18.dp).offset(x = (-3).dp).clip(CircleShape).background(Palette.Primary), contentAlignment = Alignment.Center) {
+            Text("$number", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text("停靠點", color = Palette.Ink2, fontSize = 12.sp)
+            Text(city.displayName, color = Palette.Ink, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (onMoveUp != null) {
+            IconButton(onClick = onMoveUp) { Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "停靠點 $number 往前移", tint = Palette.Ink2) }
+        }
+        IconButton(onClick = onRemove) { Icon(Icons.Filled.Close, contentDescription = "移除停靠點 $number", tint = Palette.Ink2) }
     }
 }
 
@@ -669,7 +702,7 @@ private fun InputSummary(mode: TravelMode, time: String, via: List<City>, onEdit
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            listOfNotNull(mode.label, time, via.takeIf { it.isNotEmpty() }?.let { "途經 ${it.size} 處" }).joinToString("・"),
+            listOfNotNull(mode.label, time, via.takeIf { it.isNotEmpty() }?.let { "停靠 ${it.size} 處" }).joinToString("・"),
             color = Palette.Ink2,
             fontSize = 14.sp,
             maxLines = 1,
@@ -1588,7 +1621,7 @@ private fun StopRow(group: StopGroup, title: String, first: Boolean, last: Boole
 
 /** 搜尋起點／終點：已儲存的地點、目前位置或地址。 */
 @Composable
-private fun EndpointSearch(
+internal fun EndpointSearch(
     title: String,
     /** 用說的開啟時帶入聽到的地名，打開就搜尋 */
     initialQuery: String? = null,
@@ -1605,6 +1638,8 @@ private fun EndpointSearch(
     onUseCurrentLocation: suspend () -> AddressResult?,
     onPick: (City) -> Unit,
     onClose: () -> Unit,
+    /** 搜尋框上面多放的內容（導航中的「沿路找」） */
+    header: (@Composable () -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
@@ -1718,6 +1753,7 @@ private fun EndpointSearch(
                 }
                 message?.let { Text(it, color = Palette.CameraText, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
             }
+            if (query.isBlank()) header?.invoke()
             if (myPlaces.isNotEmpty() && query.isBlank()) {
                 SectionLabel("我的地點")
                 Panel {

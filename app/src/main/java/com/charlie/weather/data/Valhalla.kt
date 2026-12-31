@@ -37,6 +37,8 @@ data class NavRoute(
     val distanceKm: Double,
     val durationMinutes: Double,
     val mode: TravelMode,
+    /** 每個停靠點在 [points] 的第幾個點（依順序）；沒有停靠點時是空的 */
+    val stopIndices: List<Int> = emptyList(),
 ) {
     /** 每個點離起點多少公尺 */
     val cumulativeM: DoubleArray = DoubleArray(points.size).also { cum ->
@@ -109,7 +111,8 @@ object Valhalla {
                 JSONObject().put("lat", p.latitude).put("lon", p.longitude).apply {
                     // 起點帶行進方向，改道時不會叫人先迴轉
                     if (i == 0 && heading != null) put("heading", heading.toDouble()).put("heading_tolerance", 60)
-                    if (i in 1..via.size) put("type", "through")
+                    // 停靠點要停下來（break）：可以在那裡迴轉，各段之間分開算
+                    if (i in 1..via.size) put("type", "break")
                 },
             )
         }
@@ -136,10 +139,12 @@ object Valhalla {
         val legs = trip.optJSONArray("legs") ?: return null
         val points = mutableListOf<LatLon>()
         val maneuvers = mutableListOf<Maneuver>()
+        val stopIndices = mutableListOf<Int>()
         for (l in 0 until legs.length()) {
             val leg = legs.optJSONObject(l) ?: continue
             val offset = points.size
             points += decodePolyline(leg.optString("shape"), 6)
+            if (l < legs.length() - 1 && points.isNotEmpty()) stopIndices += points.size - 1
             val list = leg.optJSONArray("maneuvers") ?: continue
             for (m in 0 until list.length()) {
                 val item = list.optJSONObject(m) ?: continue
@@ -159,7 +164,7 @@ object Valhalla {
         }
         if (points.size < 2) return null
         val summary = trip.optJSONObject("summary")
-        return NavRoute(points, maneuvers, summary?.optDouble("length", 0.0) ?: 0.0, (summary?.optDouble("time", 0.0) ?: 0.0) / 60, mode)
+        return NavRoute(points, maneuvers, summary?.optDouble("length", 0.0) ?: 0.0, (summary?.optDouble("time", 0.0) ?: 0.0) / 60, mode, stopIndices)
     }
 
     /** 路名：同一條路可能同時列出公路編號（只有「5」）和名字，優先用名字；只有編號時寫成「5 號公路」 */

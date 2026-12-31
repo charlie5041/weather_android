@@ -43,6 +43,12 @@ import com.charlie.weather.data.JourneyStore
 import com.charlie.weather.data.LatLon
 import com.charlie.weather.data.LocationProvider
 import com.charlie.weather.data.AheadItem
+import com.charlie.weather.data.AheadKind
+import com.charlie.weather.data.City
+import com.charlie.weather.data.NavStops
+import com.charlie.weather.data.NextStop
+import com.charlie.weather.data.StopEvent
+import com.charlie.weather.data.StopProgress
 import com.charlie.weather.data.NowWeather
 import com.charlie.weather.data.NavAlong
 import com.charlie.weather.data.NearbyRain
@@ -189,6 +195,10 @@ class RideService : Service() {
 
     /** 這趟是否曾經離開過終點附近；一開始就在終點附近時不要馬上判定抵達而結束 */
     private var leftDestination = false
+    /** 目前的導航路線是從第幾個停靠點起規劃的（之前的已經到過） */
+    private var navStopBase = 0
+    /** 導航中換過目的地或停靠點：天氣的路線可能還是舊的，抵達改看導航路線 */
+    private var navChanged = false
     private var lastRerouteAt = 0L
 
     /** 行車提醒記錄足跡時用的雷達短時預報（騎乘中用路線資料裡的） */
@@ -249,6 +259,16 @@ class RideService : Service() {
             }
             ACTION_VOICE -> {
                 if (loops == null) stopSelf() else setVoice(intent.getBooleanExtra(EXTRA_VOICE_ON, true))
+                return START_NOT_STICKY
+            }
+            ACTION_CONTINUE_STOP -> {
+                if (loops == null) stopSelf() else continueFromStop()
+                return START_NOT_STICKY
+            }
+            ACTION_CHANGE_PLAN -> {
+                val change = pendingChange
+                pendingChange = null
+                if (loops == null) stopSelf() else if (change != null) changePlan(change.first, change.second)
                 return START_NOT_STICKY
             }
             ACTION_RESUME -> {
@@ -321,6 +341,9 @@ class RideService : Service() {
         rainSpots = emptyList()
         rainLines = emptyList()
         leftDestination = false
+        stops = StopProgress()
+        navStopBase = 0
+        navChanged = false
         route?.let { data -> planNav(LatLon(data.from.latitude, data.from.longitude), null, "規劃路線中…") }
         traffic = emptyList()
         routeTraffic = emptyList()
@@ -509,6 +532,7 @@ class RideService : Service() {
                             speedKmh = speed, gpsAt = lastGpsAt, gpsAccuracyM = lastGpsAccuracy,
                             position = LatLon(location.latitude, location.longitude), bearing = lastBearing,
                             nav = navInstruction, navPath = navRoute?.points, navNote = navNote,
+                            nextStop = nextStop(), stopsLeft = stopsLeft(),
                         )
                     }
                     // 停著或移動不到門檻：只更新時速與 GPS 訊號
@@ -524,7 +548,10 @@ class RideService : Service() {
                 if (location.provider != LocationManager.GPS_PROVIDER) {
                     if (!paused) navigate(location)
                     _live.update {
-                        it?.copy(position = LatLon(location.latitude, location.longitude), nav = navInstruction, navPath = navRoute?.points, navNote = navNote)
+                        it?.copy(
+                            position = LatLon(location.latitude, location.longitude), nav = navInstruction, navPath = navRoute?.points, navNote = navNote,
+                            nextStop = nextStop(), stopsLeft = stopsLeft(),
+                        )
                     }
                 }
                 record(location)
@@ -903,7 +930,11 @@ class RideService : Service() {
         }
         // 有轉彎指示時以導航路線的剩餘距離為準
         val navLeft = navInstruction?.remainingM
-        if (status.arrived && (navLeft == null || navLeft <= NAV_ARRIVE_M)) stopRide()
+        // 還有停靠點沒到（導航路線會先經過它們）時不算抵達
+        if (navRoute != null && stopsLeft() > 0) return
+        // 導航中換過目的地：天氣用的路線可能還沒更新，看導航路線剩多少
+        val arrivedByNav = navChanged && navLeft != null && navLeft <= NAV_ARRIVE_M
+        if ((status.arrived && (navLeft == null || navLeft <= NAV_ARRIVE_M)) || arrivedByNav) stopRide()
     }
 
     /** 記錄的時間（扣掉暫停） */
@@ -934,7 +965,11 @@ class RideService : Service() {
     private fun markers(): List<RideMarker> {
         if (route != null) {
             val along = navRoute?.let { r -> navInstruction?.let { r.lengthM - it.remainingM } } ?: 0.0
-            return RideAhead.markers(aheadItems, camerasAhead, routeTraffic, along)
+            val data = route
+            val stopMarkers = data?.via.orEmpty().withIndex().drop(stops.done).map { (i, c) ->
+                RideMarker(AheadKind.STOP, LatLon(c.latitude, c.longitude), "${i + 1} ${c.displayName}")
+            }
+            return RideAhead.markers(aheadItems, camerasAhead, routeTraffic, along) + stopMarkers
         }
         val here = lastLocation?.takeIf { drive }?.let { LatLon(it.latitude, it.longitude) } ?: return emptyList()
         val near = (fixedCameras + mobileCameras).map { it to Geo.distanceM(here, it.position) }
@@ -980,6 +1015,9 @@ class RideService : Service() {
             trafficNote = trafficNote,
             radar = currentRadar(),
             nearbyRain = nearbyRain(),
+            nextStop = nextStop(),
+            destination = route?.to?.displayName,
+            stopsLeft = stopsLeft(),
         )
     }
 
@@ -991,8 +1029,9 @@ class RideService : Service() {
         lastRerouteAt = System.currentTimeMillis()
         navJob = scope.launch {
             val to = LatLon(data.to.latitude, data.to.longitude)
-            // 改道時已經經過的途經點不要再繞回去
-            val via = if (navRoute == null) data.via.map { LatLon(it.latitude, it.longitude) } else emptyList()
+            // 改道時已經到過的停靠點不要再繞回去，還沒到的照樣保留
+            val base = stops.done + if (stops.atStop) 1 else 0
+            val via = data.via.drop(base).map { LatLon(it.latitude, it.longitude) }
             val planned = Valhalla.route(from, to, data.mode, via, heading)
             var first = false
             if (planned != null) {
@@ -1000,6 +1039,7 @@ class RideService : Service() {
                 speak(if (first) "開始導航" else "已重新規劃路線")
                 navVoice.reset()
                 navRoute = planned
+                navStopBase = base
                 navNote = null
                 // 路況是畫在舊路線上的，先清掉再照新路線重算
                 traffic = emptyList()
@@ -1013,7 +1053,7 @@ class RideService : Service() {
             // 還沒有位置時從起點算，先顯示第一個轉彎、抵達時間和總距離
             val here = lastLocation
             if (here != null) navigate(here) else navRoute?.let { navInstruction = NavGuide.instruction(it, it.points.first()) }
-            _live.update { it?.copy(nav = navInstruction, navPath = navRoute?.points, navNote = navNote, traffic = traffic) }
+            _live.update { it?.copy(nav = navInstruction, navPath = navRoute?.points, navNote = navNote, traffic = traffic, nextStop = nextStop(), stopsLeft = stopsLeft()) }
             // 「沿路前方」與雨帶馬上改用新的導航路線算，不要等下一次定時更新
             if (planned != null) {
                 update()
@@ -1073,7 +1113,8 @@ class RideService : Service() {
     private fun instructionAt(location: Location): NavInstruction? {
         val nav = navRoute ?: return null
         val plain = NavGuide.instruction(nav, LatLon(location.latitude, location.longitude)) ?: return null
-        return plain.copy(remainingMinutes = plain.remainingMinutes + TrafficArea.delayAhead(routeTraffic, nav.lengthM - plain.remainingM))
+        val dwell = NavStops.dwellMinutes(route?.via?.size ?: 0, stops)
+        return plain.copy(remainingMinutes = plain.remainingMinutes + dwell + TrafficArea.delayAhead(routeTraffic, nav.lengthM - plain.remainingM))
     }
 
     /** 依目前位置更新轉彎指示；連續幾次偏離路線就從目前位置重新規劃 */
@@ -1087,9 +1128,93 @@ class RideService : Service() {
         if (instruction != null && mode != null && accurate && !paused && instruction.offRouteM <= NavGuide.OFF_ROUTE_M) {
             navVoice.next(instruction, mode, speedKmh())?.let(::speak)
         }
+        if (accurate && !paused) trackStops(location, instruction)
         val now = System.currentTimeMillis()
         if (offRouteFixes >= REROUTE_FIXES && now - lastRerouteAt >= REROUTE_MS && navJob?.isActive != true) {
             planNav(LatLon(location.latitude, location.longitude), lastBearing, "重新規劃路線…")
+        }
+    }
+
+    /** 停靠點：到了說一聲，騎離後接著導航下一站；沒停騎過去就跳過 */
+    private fun trackStops(location: Location, instruction: NavInstruction?) {
+        val data = route ?: return
+        if (data.via.isEmpty() || stops.done >= data.via.size) return
+        val here = LatLon(location.latitude, location.longitude)
+        val nav = navRoute
+        val passed = if (nav != null && instruction != null && instruction.offRouteM <= NavGuide.OFF_ROUTE_M) {
+            NavStops.stopAlongM(nav, navStopBase, stops.done)?.let { stopAt -> (nav.lengthM - instruction.remainingM) - stopAt }
+        } else {
+            null
+        }
+        val (next, event) = NavStops.advance(data.via.map { LatLon(it.latitude, it.longitude) }, stops, here, passed)
+        if (event == null) return
+        val name = data.via[stops.done].displayName
+        stops = next
+        when (event) {
+            StopEvent.ARRIVED -> speak("已到$name")
+            StopEvent.LEFT -> speak("繼續前往${nextName(data)}")
+            StopEvent.SKIPPED -> speak("已略過$name，繼續前往${nextName(data)}")
+        }
+        navInstruction = instructionAt(location)
+        pushNav()
+    }
+
+    private fun nextName(data: RouteData): String = data.via.getOrNull(stops.done)?.displayName ?: data.to.displayName
+
+    /** 停靠點提示的「現在繼續」：不等騎離就當作這站結束 */
+    private fun continueFromStop() {
+        val data = route ?: return
+        if (!stops.atStop) return
+        stops = StopProgress(stops.done + 1)
+        speak("繼續前往${nextName(data)}")
+        lastLocation?.let { navInstruction = instructionAt(it) }
+        pushNav()
+    }
+
+    /**
+     * 導航中改停靠點或換目的地：照新的停靠點與終點從目前位置重新規劃，
+     * 沿路天氣也馬上沿新路線重查（不等 10 分鐘的間隔）。
+     */
+    private fun changePlan(via: List<City>, to: City) {
+        val data = route ?: return
+        route = data.copy(via = NavStops.limit(via), to = to)
+        stops = StopProgress()
+        navStopBase = 0
+        navChanged = true
+        lastWeatherAlongAt = 0L
+        weatherAlongJob?.cancel()
+        alertedPlace = null
+        val here = lastLocation
+        val from = here?.let { LatLon(it.latitude, it.longitude) } ?: navRoute?.points?.firstOrNull() ?: LatLon(data.from.latitude, data.from.longitude)
+        planNav(from, lastBearing, if (to != data.to) "前往新的目的地…" else "加入停靠點，重新規劃…")
+        pushNav()
+    }
+
+    /** 下一個停靠點與離它多遠（沿導航路線） */
+    private fun nextStop(): NextStop? {
+        val data = route ?: return null
+        val city = data.via.getOrNull(stops.done) ?: return null
+        val nav = navRoute
+        val instruction = navInstruction
+        val distance = if (nav != null && instruction != null) {
+            NavStops.stopAlongM(nav, navStopBase, stops.done)?.let { (it - (nav.lengthM - instruction.remainingM)).coerceAtLeast(0.0) }
+        } else {
+            null
+        }
+        return NextStop(stops.done, city.displayName, LatLon(city.latitude, city.longitude), distance, stops.atStop)
+    }
+
+    private fun stopsLeft(): Int = ((route?.via?.size ?: 0) - stops.done).coerceAtLeast(0)
+
+    /** 轉彎指示、停靠點有變時馬上更新畫面（不等下一次定時更新） */
+    private fun pushNav() {
+        _live.update {
+            it?.copy(
+                nav = navInstruction, navPath = navRoute?.points, navNote = navNote,
+                nextStop = nextStop(), stopsLeft = stopsLeft(), destination = route?.to?.displayName,
+                routeName = route?.let { r -> "${r.from.displayName} → ${r.to.displayName}" },
+                markers = markers(),
+            )
         }
     }
 
@@ -1411,6 +1536,8 @@ class RideService : Service() {
         private const val ACTION_PAUSE = "com.charlie.weather.ride.PAUSE"
         private const val ACTION_RESUME = "com.charlie.weather.ride.RESUME"
         private const val ACTION_VOICE = "com.charlie.weather.ride.VOICE"
+        private const val ACTION_CONTINUE_STOP = "com.charlie.weather.ride.CONTINUE_STOP"
+        private const val ACTION_CHANGE_PLAN = "com.charlie.weather.ride.CHANGE_PLAN"
         private const val EXTRA_VOICE_ON = "voice_on"
         /** 「我的位置」離目前位置這麼近（公尺）才用它的氣溫 */
         private const val LOCAL_WEATHER_M = 3_000.0
@@ -1494,6 +1621,14 @@ class RideService : Service() {
         @Volatile
         private var drive = false
 
+        /** 這一趟停靠點的進度 */
+        @Volatile
+        private var stops = StopProgress()
+
+        /** 等服務處理的新停靠點與終點 */
+        @Volatile
+        private var pendingChange: Pair<List<City>, City>? = null
+
         @Volatile
         private var recordOnly = false
 
@@ -1563,6 +1698,26 @@ class RideService : Service() {
             drive = false
             recordOnly = true
             ContextCompat.startForegroundService(context, Intent(context, RideService::class.java))
+        }
+
+        /** 還沒到的停靠點（正停著的那個不算），導航中加停靠點、換目的地時用 */
+        fun remainingStops(): List<City> {
+            val data = route.takeIf { _active.value } ?: return emptyList()
+            return data.via.drop(stops.done + if (stops.atStop) 1 else 0)
+        }
+
+        /** 導航中的終點 */
+        fun destination(): City? = route.takeIf { _active.value }?.to
+
+        /** 導航中改成這些停靠點與終點，從目前位置重新規劃 */
+        fun changePlan(context: Context, via: List<City>, to: City) {
+            pendingChange = via to to
+            context.startService(Intent(context, RideService::class.java).setAction(ACTION_CHANGE_PLAN))
+        }
+
+        /** 停靠點提示的「現在繼續」 */
+        fun continueFromStop(context: Context) {
+            context.startService(Intent(context, RideService::class.java).setAction(ACTION_CONTINUE_STOP))
         }
 
         fun pause(context: Context) {

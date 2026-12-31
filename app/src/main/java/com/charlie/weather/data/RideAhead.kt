@@ -5,7 +5,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /** 「沿路前方」清單的一項 */
-enum class AheadKind { CAMERA, JAM, RAIN, WET_ROAD, ARRIVE }
+enum class AheadKind { CAMERA, JAM, RAIN, WET_ROAD, STOP, ARRIVE }
 
 /** 導航路線，和目前位置在路線上離起點幾公尺 */
 data class NavAlong(val route: NavRoute, val alongM: Double)
