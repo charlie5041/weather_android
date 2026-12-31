@@ -555,6 +555,40 @@ class ScreenshotTest {
         )
     }
 
+    /** 同一天三趟：中和 → 土城 → 三峽 → 中和 */
+    private val sampleDay by lazy {
+        fun leg(id: String, h: Int, m: Int, minutes: Long, km: Double, from: String, to: String, lat0: Double, lon0: Double, lat1: Double, lon1: Double, wiggle: Double): com.charlie.weather.data.Journey {
+            val startMs = java.time.LocalDateTime.of(2026, 12, 30, h, m).toInstant(ZoneOffset.ofHours(8)).toEpochMilli()
+            val points = (0..30).map { i ->
+                val t = i / 30.0
+                com.charlie.weather.data.TrackPoint(
+                    startMs + (minutes * 60_000 * t).toLong(),
+                    lat0 + (lat1 - lat0) * t + 0.006 * kotlin.math.sin(t * PI * wiggle),
+                    lon0 + (lon1 - lon0) * t + 0.006 * cos(t * PI * wiggle),
+                )
+            }
+            return com.charlie.weather.data.Journey(id, points.first().time, points.last().time, km, points, from, to)
+        }
+        val a = leg("a", 8, 12, 48, 21.4, "中和區", "土城區", 25.00, 121.50, 24.97, 121.44, 2.0)
+        val b = leg("b", 10, 35, 52, 24.9, "土城區", "三峽區", 24.97, 121.44, 24.93, 121.37, 3.0)
+        val c = leg("c", 16, 26, 74, 36.3, "三峽區", "中和區", 24.93, 121.37, 25.00, 121.50, 1.5)
+        val wet = com.charlie.weather.data.WeatherSample(b.startTime + 20 * 60_000L, b.points[10].position, 18.0, 61, 1.2, true)
+        val dry = com.charlie.weather.data.WeatherSample(b.startTime + 38 * 60_000L, b.points[20].position, 18.0, 2, 0.0, false)
+        com.charlie.weather.data.JourneyDay.group(listOf(a, b.copy(weather = listOf(wet, dry), photos = listOf(com.charlie.weather.data.JourneyPhoto("p", null, null))), c.copy(climbM = 312.0)), ZoneOffset.ofHours(8)).single()
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h1100dp-xhdpi")
+    fun footprintDay() = capture("17_footprint_day") {
+        FootprintDayScreen(day = sampleDay, onOpenJourney = {}, onClose = {}, googleMap = false, zone = ZoneOffset.ofHours(8))
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h900dp-xhdpi")
+    fun footprintDayMerge() = capture("17_footprint_day_merge") {
+        FootprintDayScreen(day = sampleDay, onOpenJourney = {}, onClose = {}, googleMap = false, zone = ZoneOffset.ofHours(8), initialMerging = true)
+    }
+
     @Test
     @Config(qualifiers = "w400dp-h500dp-xhdpi")
     fun shareCard() = capture("18_share_card") {

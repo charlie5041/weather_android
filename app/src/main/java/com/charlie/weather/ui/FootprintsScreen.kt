@@ -117,6 +117,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.charlie.weather.BuildConfig
 import com.charlie.weather.data.Journey
+import com.charlie.weather.data.JourneyDay
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import com.charlie.weather.data.LatLon
 import com.charlie.weather.data.MapTile
 import com.charlie.weather.data.TrackPoint
@@ -204,6 +210,8 @@ fun FootprintsScreen(
     onOpenSettings: () -> Unit,
     /** 在清單上往左滑刪除一趟；會先移到「最近刪除」，底部出現「復原」 */
     onDelete: ((Journey) -> Unit)? = null,
+    /** 點同一天有好幾趟的日卡 */
+    onOpenDay: (JourneyDay) -> Unit = {},
     /** 「最近刪除」裡有幾趟；右上角選單打開 */
     deletedCount: Int = 0,
     onOpenDeleted: () -> Unit = {},
@@ -320,8 +328,13 @@ fun FootprintsScreen(
                     modifier = Modifier.padding(top = 8.dp),
                 )
             }
-            items(list, key = { it.id }) { j ->
-                if (onDelete != null) {
+            val days = JourneyDay.group(list, zone)
+            items(days, key = { d -> if (d.count == 1) d.first.id else "d${d.date}" }) { d ->
+                val j = d.first
+                if (d.count > 1) {
+                    // 日卡不給左滑：免得一次刪掉整天，要刪某一趟進當天頁
+                    DayRow(d, zone, photoFiles, onClick = { onOpenDay(d) })
+                } else if (onDelete != null) {
                     SwipeToDeleteRow(onDelete = { onDelete(j) }, bothWays = false) {
                         JourneyRow(j, zone, photoFiles, onClick = { onOpen(j) }, onDelete = { onDelete(j) })
                     }
@@ -377,6 +390,82 @@ private fun JourneyRow(journey: Journey, zone: ZoneId, photoFiles: PhotoFiles, o
                 color = FootSecondary,
                 fontSize = 14.sp,
             )
+        }
+    }
+}
+
+/** 同一天有好幾趟：疊起來的縮圖、「3 趟」、合計距離與騎乘時間 */
+@Composable
+private fun DayRow(day: JourneyDay, zone: ZoneId, photoFiles: PhotoFiles, onClick: () -> Unit) {
+    val start = day.first.startDateTime(zone)
+    val end = day.last.endDateTime(zone)
+    val coverOf = day.journeys.firstOrNull { it.photos.isNotEmpty() }
+    val cover = rememberPhoto(coverOf?.let { j -> photoFiles(j.id, j.photos.first().id, true) }, thumbnail = true)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(PanelColor)
+            .clickable(role = Role.Button, onClickLabel = "看這天的 ${day.count} 趟", onClick = onClick)
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(64.dp)) {
+            Box(Modifier.offset(x = 8.dp).size(56.dp).clip(RoundedCornerShape(12.dp)).background(Palette.Ink3.copy(alpha = 0.35f)))
+            Box(Modifier.offset(x = 4.dp, y = 4.dp).size(56.dp).clip(RoundedCornerShape(12.dp)).background(Palette.Ink3.copy(alpha = 0.2f)))
+            val front = Modifier.offset(y = 8.dp).size(56.dp).clip(RoundedCornerShape(12.dp))
+            if (cover != null) {
+                Image(cover, contentDescription = null, contentScale = ContentScale.Crop, modifier = front)
+            } else {
+                DaySilhouette(day, front.background(Palette.Well).padding(7.dp))
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(day.title, color = Palette.Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                buildAnnotatedString {
+                    append("${start.monthValue}/${start.dayOfMonth} ${weekdayLabel(start.dayOfWeek)} ${clock(start)}–${clock(end)} · ")
+                    withStyle(SpanStyle(color = FootTrack, fontWeight = FontWeight.SemiBold)) { append("${day.count} 趟") }
+                },
+                color = FootSecondary,
+                fontSize = 14.sp,
+            )
+            Text(
+                "%.1f 公里 · %s".format(Locale.US, day.distanceKm, durationLabel(day.movingMs / 60_000)) +
+                    (if (day.metRain) " · 遇到雨" else "") +
+                    if (day.photoCount > 0) " · ${day.photoCount} 張照片" else "",
+                color = FootSecondary,
+                fontSize = 14.sp,
+            )
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Palette.Ink3)
+    }
+}
+
+/** 整天的軌跡剪影：每一趟用自己的顏色 */
+@Composable
+internal fun DaySilhouette(day: JourneyDay, modifier: Modifier = Modifier) {
+    val all = day.points
+    Canvas(modifier) {
+        if (all.size < 2) return@Canvas
+        val kx = cos(Math.toRadians(all.first().latitude))
+        val xs = all.map { it.longitude * kx }
+        val ys = all.map { -it.latitude }
+        val w = (xs.max() - xs.min()).coerceAtLeast(1e-9)
+        val h = (ys.max() - ys.min()).coerceAtLeast(1e-9)
+        val scale = minOf(size.width / w, size.height / h)
+        val offX = (size.width - w * scale) / 2
+        val offY = (size.height - h * scale) / 2
+        fun at(i: Int) = Offset((offX + (xs[i] - xs.min()) * scale).toFloat(), (offY + (ys[i] - ys.min()) * scale).toFloat())
+        legsOf(all.size, day.legStarts).forEachIndexed { leg, range ->
+            if (range.last - range.first < 1) return@forEachIndexed
+            val path = Path().apply {
+                moveTo(at(range.first).x, at(range.first).y)
+                for (i in range.first + 1..range.last) lineTo(at(i).x, at(i).y)
+            }
+            drawPath(path, legColor(leg), style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
     }
 }
@@ -856,7 +945,7 @@ private fun TrackSilhouetteWithMarker(points: List<TrackPoint>, fraction: Double
 }
 
 @Composable
-private fun Stat(label: String, value: String, modifier: Modifier = Modifier) {
+internal fun Stat(label: String, value: String, modifier: Modifier = Modifier) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(label, color = FootSecondary, fontSize = 13.sp)
         Text(value, color = Palette.Ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
@@ -936,14 +1025,29 @@ internal fun TrackMap(
     onPhoto: (JourneyPhoto) -> Unit = {},
     /** 回放中已走過的路線（最後一點是目前位置）；null 時照常畫整條路線 */
     traveled: List<LatLon>? = null,
+    /** 整天的幾趟接在一起時，每一趟從第幾個點開始；各趟用 [LegColors] 分色，趟與趟之間畫停留點 */
+    legStarts: List<Int> = emptyList(),
 ) {
     val placed = photos.filter { it.position != null }
-    if (googleMap) GoogleTrackMap(points, placed, thumbs, onPhoto, traveled, modifier) else TileTrackMap(points, placed, thumbs, onPhoto, traveled, modifier)
+    val legs = remember(points, legStarts) { legsOf(points.size, legStarts) }
+    if (googleMap) GoogleTrackMap(points, placed, thumbs, onPhoto, traveled, legs, modifier) else TileTrackMap(points, placed, thumbs, onPhoto, traveled, legs, modifier)
+}
+
+/** 同一天各趟的顏色（依序循環）：彼此亮度也不同，不只靠色相分辨 */
+internal val LegColors = listOf(Palette.Primary, Color(0xFFD97706), Color(0xFF7C3AED), Color(0xFF15803D), Color(0xFFDB2777))
+
+internal fun legColor(index: Int): Color = LegColors[index % LegColors.size]
+
+/** 依 [legStarts] 切成幾段的點索引範圍；不到兩段時為空（照常畫一條） */
+internal fun legsOf(size: Int, legStarts: List<Int>): List<IntRange> {
+    val starts = legStarts.filter { it in 0 until size }.distinct().sorted()
+    if (starts.size < 2) return emptyList()
+    return starts.mapIndexed { i, start -> start until (starts.getOrNull(i + 1) ?: size) }.filter { !it.isEmpty() }
 }
 
 /** 地圖下方的回放控制：播放／暫停、拖曳進度、當時時刻與里程、倍速 */
 @Composable
-private fun ReplayBar(
+internal fun ReplayBar(
     replay: TrackReplay,
     /** 足跡記下的里程：精簡後的軌跡會短一點，暫停期間的直線也不算，所以依比例換成這個 */
     distanceKm: Double,
@@ -1048,6 +1152,7 @@ private fun GoogleTrackMap(
     thumbs: Map<String, ImageBitmap>,
     onPhoto: (JourneyPhoto) -> Unit,
     traveled: List<LatLon>?,
+    legs: List<IntRange>,
     modifier: Modifier,
 ) {
     val headPx = with(LocalDensity.current) { 18.dp.roundToPx() }
@@ -1083,6 +1188,20 @@ private fun GoogleTrackMap(
             // 要在 GoogleMap 內才建立：地圖還沒初始化前呼叫 BitmapDescriptorFactory 會閃退
             val headIcon = remember(headPx) { BitmapDescriptorFactory.fromBitmap(dotBitmap(headPx)) }
             Marker(state = headState, icon = headIcon, anchor = Offset(0.5f, 0.5f), zIndex = 4f, onClick = { true })
+        } else if (path.size >= 2 && legs.isNotEmpty()) {
+            // 整天：每一趟一個顏色，趟與趟之間的停留畫白點
+            legs.forEachIndexed { i, range ->
+                val leg = path.subList(range.first, range.last + 1)
+                if (leg.size >= 2) {
+                    Polyline(points = leg, color = Palette.Ink, width = 20f, jointType = JointType.ROUND, startCap = RoundCap(), endCap = RoundCap())
+                    Polyline(points = leg, color = legColor(i), width = 12f, jointType = JointType.ROUND, startCap = RoundCap(), endCap = RoundCap())
+                }
+            }
+            legs.drop(1).forEach { range ->
+                Circle(center = path[range.first], radius = 30.0, fillColor = Color.White, strokeColor = Palette.Ink, strokeWidth = 5f, zIndex = 2f)
+            }
+            Circle(center = path.first(), radius = 25.0, fillColor = RouteDry, strokeColor = Color.White, strokeWidth = 4f, zIndex = 3f)
+            Circle(center = path.last(), radius = 25.0, fillColor = FootEnd, strokeColor = Palette.Ink, strokeWidth = 4f, zIndex = 3f)
         } else if (path.size >= 2) {
             Polyline(points = path, color = Palette.Ink, width = 20f, jointType = JointType.ROUND, startCap = RoundCap(), endCap = RoundCap())
             Polyline(points = path, color = FootTrack, width = 12f, jointType = JointType.ROUND, startCap = RoundCap(), endCap = RoundCap())
@@ -1117,6 +1236,7 @@ private fun TileTrackMap(
     thumbs: Map<String, ImageBitmap>,
     onPhoto: (JourneyPhoto) -> Unit,
     traveled: List<LatLon>?,
+    legs: List<IntRange>,
     modifier: Modifier,
 ) {
     val context = LocalContext.current
@@ -1173,6 +1293,20 @@ private fun TileTrackMap(
                     val path = pathOf(done)
                     drawPath(path, Color.White, style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
                     drawPath(path, FootTrack, style = Stroke(width = 4.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                }
+            } else if (pts.size >= 2 && legs.isNotEmpty()) {
+                // 整天：每一趟一個顏色，趟與趟之間的停留畫白點
+                legs.forEachIndexed { i, range ->
+                    val leg = pts.subList(range.first, range.last + 1)
+                    if (leg.size >= 2) {
+                        val path = pathOf(leg)
+                        drawPath(path, Color.White, style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                        drawPath(path, legColor(i), style = Stroke(width = 4.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    }
+                }
+                legs.drop(1).forEach { range ->
+                    drawCircle(Palette.Ink, 7.dp.toPx(), pts[range.first])
+                    drawCircle(Color.White, 5.dp.toPx(), pts[range.first])
                 }
             } else if (pts.size >= 2) {
                 val path = pathOf(pts)
