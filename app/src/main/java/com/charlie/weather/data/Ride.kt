@@ -123,8 +123,12 @@ enum class GpsSignal(val label: String) {
         /** 定位間隔是 [intervalMs] 時，多久沒有 GPS 才算斷訊：至少 [STALE_MS]，間隔長時放寬到兩個間隔多一點 */
         fun staleMs(intervalMs: Long): Long = maxOf(STALE_MS, intervalMs * 2 + 5_000L)
 
-        /** 最近一筆 GPS 是 [ageMs] 前：還算有訊號嗎 */
-        fun isFresh(ageMs: Long, staleMs: Long = STALE_MS): Boolean = ageMs in 0..staleMs
+        /**
+         * 最近一筆 GPS 是 [ageMs] 前：還算有訊號嗎。
+         * 畫面的「現在」每秒才更新一次，剛收到的定位可能比它還新（[ageMs] 是負的），那也算有訊號，
+         * 不然每秒會有一瞬間誤判成斷訊，時速閃成「–」、GPS 閃成「搜尋 GPS」。
+         */
+        fun isFresh(ageMs: Long, staleMs: Long = STALE_MS): Boolean = ageMs <= staleMs
 
         fun of(accuracyM: Float?, ageMs: Long?, staleMs: Long = STALE_MS): GpsSignal {
             if (ageMs == null || !isFresh(ageMs, staleMs)) return SEARCHING
