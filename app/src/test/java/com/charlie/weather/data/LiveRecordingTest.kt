@@ -39,6 +39,14 @@ class LiveRecordingTest {
     }
 
     @Test
+    fun fixNewerThanScreenClockIsNotLost() {
+        // 畫面的「現在」每秒才更新，剛到的定位比它新 400 毫秒：不能閃成「–」與「搜尋 GPS」
+        val live = LiveRide(null, "行車提醒中", "", speedKmh = 0, gpsAt = t0 + 400, gpsAccuracyM = 5f, showGps = true)
+        assertEquals(0, live.speedKmh(t0))
+        assertEquals(GpsSignal.GOOD, live.gps(t0))
+    }
+
+    @Test
     fun speedHiddenWhenGpsLost() {
         val live = LiveRide(null, "行車提醒中", "", speedKmh = 14, gpsAt = t0, gpsAccuracyM = 5f, showGps = true)
         assertEquals(14, live.speedKmh(t0 + 3_000))
